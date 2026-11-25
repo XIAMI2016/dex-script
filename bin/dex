@@ -36,6 +36,8 @@ Commands:
   dex school         start DeX, profile "school" (denser, Word/Excel side by side)
   dex movie          start DeX, profile "movie" (high bitrate, H.265)
   dex mirror         plain phone-screen mirror (no virtual display)
+  dex app <target>   open one app in its own virtual screen (alias, name, or package)
+  dex apps [query]   list saved aliases and installed phone apps (add/rm to manage aliases)
   dex pair           wireless pairing without a cable (once per PC; dex remembers the phone)
   dex connect [ip:port]  connect over Wi-Fi (no arg: auto-discover / remembered phone)
   dex wifi           switch a USB-connected phone to Wi-Fi
@@ -70,6 +72,17 @@ Options (start commands):
   --mouse uhid|sdk   uhid (default on Android 15+): real HID mouse on the DeX display,
                      DeX title bars drag like with a plugged-in mouse (Alt releases the
                      PC pointer). sdk: injected touch-style clicks, pointer not captured.
+  --cjk / --no-cjk   CJK input (Chinese pinyin, Japanese, Korean): the phone's keyboard app
+                     composes, its candidate bar is shown on the DeX screen (IME policy local).
+                     Keep the PC on its English layout (macOS: ABC) while typing in DeX.
+  --ime hide|local|fallback|default
+                     IME window on the DeX display (default hide; local in CJK mode).
+  --landscape        dex app: start in landscape/tablet size (1920x1080 @ 240 dpi)
+  --flex             dex app: continuously resize the virtual display with the window (--flex-display)
+  --restart          dex app: force-stop the app before launching it on the new screen
+  --keep-app         dex app: move the app back to the phone on close instead of closing it
+  --no-audio         dex app: disable audio forwarding (useful when opening multiple apps)
+  --bg               dex app: launch in background so you can open multiple app windows
   --debug            save the phone log of this session to the config folder
   --                 pass everything after it to scrcpy
 
@@ -84,6 +97,9 @@ Config: $CONFIG
   DEX_MOUSE_ACCEL (0|1, default 0: phone mouse acceleration off while DeX runs with the uhid mouse),
   DEX_VIDEO_BUFFER (ms; Wi-Fi default 0 with the uhid mouse, 50 with sdk),
   DEX_IME (hide|local|fallback|default; default hide: no on-screen keyboard on the DeX screen),
+  DEX_CJK (1 = CJK input through the phone's keyboard app, IME policy local; TUI key i),
+  DEX_APP_RES, DEX_APP_DPI, DEX_APP_KEEP (1 = keep app on close), DEX_APP_AUDIO (0 = mute),
+  DEX_APP_<alias>=<package> (shortcuts for 'dex app <alias>', manage with 'dex apps add/rm'),
   DEX_FORCE_DESKTOP (1 = also set force_desktop_mode_on_external_displays while DeX runs),
   DEX_LAST_ENDPOINT, DEX_LAST_IP, DEX_PHONE_NAME, DEX_PHONE_SERIAL (remembered phone)
 EOF
@@ -101,6 +117,12 @@ cfg_set() { # cfg_set KEY VALUE
   local tmp="$CONFIG.tmp.$$"
   { if [ -f "$CONFIG" ]; then grep -v "^$1=" "$CONFIG" || true; fi; } > "$tmp"
   printf '%s=%s\n' "$1" "$2" >> "$tmp"
+  mv "$tmp" "$CONFIG"
+}
+cfg_del() { # cfg_del KEY
+  [ -f "$CONFIG" ] || return 0
+  local tmp="$CONFIG.tmp.$$"
+  grep -v "^$1=" "$CONFIG" > "$tmp" || true
   mv "$tmp" "$CONFIG"
 }
 
@@ -427,6 +449,52 @@ force_desktop_off() {
 # drags, window buttons and edge resizing behave like native DeX. "sdk" injects clicks through the
 # Android API; left clicks arrive as *touchscreen* finger events, which One UI 8.5+'s window
 # decorations handle as touch (tap-and-hold to move) and partly ignore.
+# CJK input (Chinese pinyin, Japanese, Korean). The PC keyboard reaches the phone as a real
+# UHID keyboard: scrcpy forwards raw key codes only and drops text composed by a PC input
+# method (macOS Pinyin etc.); --keyboard=sdk cannot inject non-ASCII text either. So the
+# composing has to happen on the phone: its keyboard app (Samsung Keyboard, Gboard, Sogou...)
+# turns the physical key presses into Chinese, and the IME window with the candidate bar must
+# be allowed on the DeX display. The default policy "hide" makes that impossible, CJK mode
+# switches it to "local" (candidates on the DeX screen). The PC must send plain letters, so
+# its own input method has to be off (macOS: ABC / U.S.) while typing in the DeX window.
+want_cjk() { # true when CJK mode is on: --cjk / --no-cjk, else config DEX_CJK=1
+  local v="$OPT_CJK"
+  [ -n "$v" ] || v="$(cfg_get DEX_CJK)"
+  [ "$v" = 1 ]
+}
+want_ime() { # prints hide|local|fallback, or nothing = leave Android's choice
+  # --ime wins as given. Else config DEX_IME (default hide: the PC keyboard types, Samsung
+  # Keyboard would otherwise pop up for every text field), but CJK mode needs the IME window
+  # on the DeX display, so hide/default become local there. scrcpy restores it on exit.
+  local v
+  if [ -n "$OPT_IME" ]; then
+    v="$OPT_IME"
+  else
+    v="$(cfg_get DEX_IME)"
+    case "$v" in local|fallback|hide|default) ;; *) v="" ;; esac
+    if want_cjk; then case "$v" in local|fallback) ;; *) v=local ;; esac; fi
+  fi
+  case "$v" in default) v="" ;; "") v=hide ;; esac
+  printf '%s' "$v"
+}
+mac_ime_active() { # true when macOS has an input method (Pinyin, Zhuyin, Kana...) selected, not a plain layout
+  [ "$OS" = Darwin ] || return 1
+  defaults read com.apple.HIToolbox AppleSelectedInputSources 2>/dev/null \
+    | grep -q -E 'InputSourceKind = "(Input Mode|Keyboard Input Method)"'
+}
+cjk_hints() {
+  say "${C_DIM}CJK input: the phone's keyboard app does the composing (candidates show on the DeX screen).${C_OFF}"
+  say "${C_DIM}  Keep the PC on its English layout while typing in DeX; switch Chinese/English with the phone keyboard's${C_OFF}"
+  say "${C_DIM}  shortcut (Samsung Keyboard: Shift+Space; set it in: dex keyboard). Pasting also works: copy on the PC, Cmd/Ctrl+V in DeX.${C_OFF}"
+  if [ "$OS" = Darwin ]; then
+    say "${C_DIM}  Ctrl+Space / Caps Lock switch the Mac's input source and never reach the phone.${C_OFF}"
+    if mac_ime_active; then
+      warn "macOS has an input method selected (e.g. Pinyin). Switch to ABC before typing in the DeX window, or the keys never reach the phone."
+    fi
+  fi
+  return 0
+}
+
 want_mouse() { # prints uhid|sdk: --mouse, config DEX_MOUSE, else uhid on Android 15+
   local v sdk
   v="${OPT_MOUSE:-$(cfg_get DEX_MOUSE)}"
@@ -613,13 +681,9 @@ start() { # start PROFILE -> returns 0 ok, 1 error, 2 no device
       args+=("--new-display=$res/$dpi" --flex-display --no-vd-destroy-content)
     fi
     args+=(--keyboard=uhid "--mouse=$mouse" --mouse-bind=++++:bhsn)
-    # The PC keyboard is a real (UHID) keyboard, so the phone's on-screen keyboard is never
-    # needed on the DeX screen; Samsung Keyboard would still pop up for every text field.
-    # "hide" keeps typing working (key events go straight to the app). scrcpy restores the
-    # display's policy on exit. DEX_IME=local|fallback shows it, default leaves Android's choice.
+    # IME policy of the DeX display, see want_ime (hide by default, local in CJK mode).
     local ime
-    ime="$(cfg_get DEX_IME)"
-    case "$ime" in local|fallback|hide) ;; default) ime="" ;; *) ime=hide ;; esac
+    ime="$(want_ime)"
     if [ -n "$ime" ]; then args+=("--display-ime-policy=$ime"); fi
   fi
   args+=("--window-title=Galaxy DeX ($profile)" "--shortcut-mod=$mod")
@@ -695,6 +759,7 @@ start() { # start PROFILE -> returns 0 ok, 1 error, 2 no device
   if [ "$profile" != "mirror" ] && [ "$mouse" = uhid ]; then
     say "${C_DIM}The DeX window captures the mouse (real HID mouse on the phone). Press $modn to give it back to the PC, click the window to capture again.${C_OFF}"
   fi
+  if want_cjk; then cjk_hints; fi
   local rc
   run_scrcpy "${args[@]}"; rc=$?
   trap - INT TERM
@@ -702,6 +767,219 @@ start() { # start PROFILE -> returns 0 ok, 1 error, 2 no device
   debug_stop
   case "$rc" in
     0) ok "DeX closed. Your apps moved back to the phone." ;;
+    2) warn "The phone disconnected (cable unplugged, Wi-Fi dropped or the phone slept)." ;;
+    *) err "scrcpy exited with code $rc." ;;
+  esac
+  return "$rc"
+}
+
+# --- app mode (one app = one independent virtual display) ---------------------------------
+app_aliases() { # prints "alias -> package" lines from config DEX_APP_*
+  [ -f "$CONFIG" ] || return 0
+  local line key val
+  while IFS= read -r line; do
+    case "$line" in
+      DEX_APP_*=*)
+        key="${line#DEX_APP_}"; key="${key%%=*}"
+        val="${line#*=}"; val="${val%\"}"; val="${val#\"}"
+        case "$key" in RES|DPI|KEEP|AUDIO) continue ;; esac
+        printf '%-14s -> %s\n' "$key" "$val" ;;
+    esac
+  done < "$CONFIG"
+}
+
+app_resolve_target() { # app_resolve_target INPUT RESTART(0|1) -> prints --start-app value
+  local raw="$1" restart="${2:-0}" resolved="" alias_val=""
+  case "$raw" in
+    +*|\?*) resolved="$raw" ;;
+    *)
+      case "$raw" in RES|DPI|KEEP|AUDIO) alias_val="" ;; *) alias_val="$(cfg_get "DEX_APP_$raw")" ;; esac
+      if [ -n "$alias_val" ]; then
+        resolved="$alias_val"
+      else
+        case "$raw" in
+          *.*) resolved="$raw" ;;
+          *) resolved="?$raw" ;;
+        esac
+      fi ;;
+  esac
+  if [ "$restart" = 1 ]; then
+    case "$resolved" in +*) ;; *) resolved="+$resolved" ;; esac
+  fi
+  printf '%s' "$resolved"
+}
+
+cmd_apps() { # cmd_apps [add ALIAS PKG | rm ALIAS | QUERY]
+  local sub="${1:-}"
+  if [ "$sub" = "add" ] && [ $# -ge 3 ]; then
+    local alias="$2" pkg="$3"
+    case "$alias" in ""|RES|DPI|KEEP|AUDIO|*[!A-Za-z0-9_-]*) err "Invalid alias '$alias' (use letters, digits, _ or -; not RES/DPI/KEEP/AUDIO)."; return 1 ;; esac
+    [ -n "$pkg" ] || { err "Usage: dex apps add <alias> <package>"; return 1; }
+    cfg_set "DEX_APP_$alias" "$pkg"
+    ok "Saved alias: $alias -> $pkg (launch with: dex app $alias)"
+    return 0
+  fi
+  if [ "$sub" = "rm" ] && [ $# -ge 2 ]; then
+    local alias="$2"
+    case "$alias" in ""|RES|DPI|KEEP|AUDIO|*[!A-Za-z0-9_-]*) err "Invalid alias '$alias'."; return 1 ;; esac
+    cfg_del "DEX_APP_$alias"
+    ok "Removed alias: $alias"
+    return 0
+  fi
+
+  local query="$sub" aliases=""
+  aliases="$(app_aliases)"
+  if [ -n "$aliases" ]; then
+    if [ -n "$query" ]; then
+      local matched_aliases
+      matched_aliases="$(printf '%s\n' "$aliases" | grep -i -- "$query" || true)"
+      if [ -n "$matched_aliases" ]; then
+        say "${C_B}Saved aliases:${C_OFF}"
+        printf '%s\n' "$matched_aliases" | sed 's/^/  /'
+        say ""
+      fi
+    else
+      say "${C_B}Saved aliases:${C_OFF}"
+      printf '%s\n' "$aliases" | sed 's/^/  /'
+      say ""
+    fi
+  fi
+
+  need_tools
+  select_device "$MODE" || return 2
+  export ADB
+  unset SCRCPY_SERVER_PATH
+  say "${C_B}Installed apps on phone:${C_OFF}"
+  local out
+  out="$("$SCRCPY" -s "$SERIAL" --list-apps 2>&1)" || { printf '%s\n' "$out" >&2; return 1; }
+  if [ -n "$query" ]; then
+    local filtered
+    filtered="$(printf '%s\n' "$out" | grep -i -- "$query" || true)"
+    if [ -n "$filtered" ]; then
+      printf '%s\n' "$filtered"
+    else
+      say "${C_DIM}No installed apps matched '$query'.${C_OFF}"
+    fi
+  else
+    printf '%s\n' "$out"
+  fi
+  return 0
+}
+
+cmd_app() { # cmd_app TARGET -> open one app in its own independent virtual display
+  local target="${1:-}"
+  if [ -z "$target" ]; then
+    if [ -t 0 ] && [ -t 1 ] && [ "${DEX_NO_TUI:-0}" != 1 ]; then
+      local aliases
+      aliases="$(app_aliases)"
+      if [ -n "$aliases" ]; then
+        say "${C_B}Saved aliases:${C_OFF}"
+        printf '%s\n' "$aliases" | sed 's/^/  /'
+      fi
+      read -r -p "App name, alias, or package: " target || true
+    fi
+    if [ -z "$target" ]; then
+      err "Usage: dex app <name|package|alias> [--landscape] [--restart] [--no-audio] [--keep-app] [--bg]"
+      return 1
+    fi
+  fi
+
+  need_tools
+  select_device "$MODE" || return 2
+
+  local resolved label res dpi new_disp disp_desc mod mouse keep no_audio bitrate=12
+  resolved="$(app_resolve_target "$target" "$OPT_RESTART")"
+  label="${target#+}"; label="${label#\?}"
+
+  if [ "$OPT_LANDSCAPE" = 1 ]; then
+    res="${OPT_RES:-1920x1080}"
+    dpi="${OPT_DPI:-240}"
+  else
+    res="${OPT_RES:-$(cfg_get DEX_APP_RES)}"
+    dpi="${OPT_DPI:-$(cfg_get DEX_APP_DPI)}"
+  fi
+  if [ -n "$res" ] && [ -n "$dpi" ]; then
+    new_disp="--new-display=$res/$dpi"; disp_desc="$res @ $dpi dpi"
+  elif [ -n "$res" ]; then
+    new_disp="--new-display=$res"; disp_desc="$res @ native dpi"
+  elif [ -n "$dpi" ]; then
+    new_disp="--new-display=/$dpi"; disp_desc="native size @ $dpi dpi"
+  else
+    new_disp="--new-display"; disp_desc="phone native size/dpi"
+  fi
+  if [ "$TRANSPORT" = "wifi" ]; then bitrate=6; fi
+
+  mod="$(cfg_get DEX_SHORTCUT_MOD)"
+  if [ -z "$mod" ]; then
+    if [ "$OS" = "Darwin" ]; then mod=lsuper; else mod=lalt; fi
+  fi
+
+  # Single-app windows default to sdk mouse (uncaptured pointer for seamless multi-window use).
+  mouse="sdk"
+  if [ "$OPT_MOUSE" = "uhid" ]; then mouse="uhid"; fi
+
+  keep="${OPT_KEEP_APP:-$(cfg_get DEX_APP_KEEP)}"
+  no_audio="$OPT_NO_AUDIO"
+  if [ -z "$no_audio" ] && [ "$(cfg_get DEX_APP_AUDIO)" = 0 ]; then no_audio=1; fi
+
+  local args=(-s "$SERIAL" "$new_disp" --no-vd-system-decorations "--start-app=$resolved")
+  if [ "$OPT_FLEX" = 1 ]; then args+=(--flex-display); fi
+  if [ "$keep" = 1 ]; then args+=(--no-vd-destroy-content); fi
+  args+=(--keyboard=uhid "--mouse=$mouse")
+  if [ "$mouse" = "uhid" ]; then args+=(--mouse-bind=++++:bhsn); fi
+  local ime
+  ime="$(want_ime)"
+  if [ -n "$ime" ]; then args+=("--display-ime-policy=$ime"); fi
+  args+=("--window-title=$label (dex app)" "--shortcut-mod=$mod")
+  args+=(--keep-active --disable-screensaver --max-fps=60 "--video-bit-rate=${bitrate}M")
+  if [ "$TRANSPORT" = "usb" ]; then args+=(--stay-awake); fi
+  if [ "$TRANSPORT" = "wifi" ]; then
+    local vbuf
+    vbuf="$(cfg_get DEX_VIDEO_BUFFER)"
+    case "$vbuf" in
+      [0-9]*) ;;
+      *) if [ "$mouse" = uhid ]; then vbuf=0; else vbuf=50; fi ;;
+    esac
+    if [ "$vbuf" != 0 ]; then args+=("--video-buffer=$vbuf"); fi
+  fi
+  if [ "$no_audio" = 1 ]; then args+=(--no-audio); fi
+  if [ "$OPT_SCREEN" = "off" ]; then args+=(--turn-screen-off); fi
+  if [ "$OPT_FULLSCREEN" = 1 ]; then args+=(--fullscreen); fi
+
+  local cfg_extra tok
+  cfg_extra="$(cfg_get DEX_EXTRA_ARGS)"
+  if [ -n "$cfg_extra" ]; then
+    while IFS= read -r tok; do [ -n "$tok" ] && args+=("$tok"); done < <(printf '%s\n' "$cfg_extra" | xargs printf '%s\n' 2>/dev/null)
+  fi
+  if [ "${#OPT_RAW[@]}" -gt 0 ]; then args+=("${OPT_RAW[@]}"); fi
+
+  export ADB
+  unset SCRCPY_SERVER_PATH
+  if [ "${DEX_DRY_RUN:-0}" = "1" ]; then
+    printf 'scrcpy'; printf ' %q' "${args[@]}"; printf '\n'
+    return 0
+  fi
+
+  remember_phone
+  wake_phone
+  say "Starting app '$label' ($resolved, $TRANSPORT, $disp_desc, mouse: $mouse)..."
+  if want_cjk; then cjk_hints; fi
+
+  if [ "$OPT_BG" = 1 ]; then
+    mkdir -p "$CONFIG_DIR"
+    local safe_name log pid
+    safe_name="$(printf '%s' "$label" | tr -c 'A-Za-z0-9._-' '_')"
+    log="$CONFIG_DIR/app-${safe_name}.log"
+    nohup "$SCRCPY" "${args[@]}" > "$log" 2>&1 </dev/null &
+    pid=$!
+    ok "Started '$label' in background (pid $pid, log: $log)."
+    return 0
+  fi
+
+  local rc
+  "$SCRCPY" "${args[@]}"; rc=$?
+  case "$rc" in
+    0) if [ "$keep" = 1 ]; then ok "App '$label' closed (moved back to phone)."; else ok "App '$label' closed."; fi ;;
     2) warn "The phone disconnected (cable unplugged, Wi-Fi dropped or the phone slept)." ;;
     *) err "scrcpy exited with code $rc." ;;
   esac
@@ -881,6 +1159,10 @@ cmd_doctor() {
   say "force desktop:    $(phone_shell settings get global force_desktop_mode_on_external_displays) (DEX_FORCE_DESKTOP=$(cfg_get DEX_FORCE_DESKTOP))"
   say "mouse mode:       $(want_mouse) (uhid = real HID mouse on the DeX display, needs Android 15+; sdk = injected touch)"
   say "mouse accel:      $(phone_shell settings get system mouse_pointer_acceleration_enabled) (dex turns it off while DeX runs with uhid unless DEX_MOUSE_ACCEL=1)"
+  local cjk=off; if want_cjk; then cjk=on; fi
+  say "CJK input:        $cjk, IME policy on the DeX display: $(want_ime) (empty = Android's choice)"
+  say "phone IME:        $(phone_shell settings get secure default_input_method)"
+  if mac_ime_active; then warn "macOS has an input method selected (e.g. Pinyin): keys typed in the DeX window may never reach the phone. Use ABC."; fi
   local rp
   if rp="$(remembered_phone)"; then say "remembered: $rp"; fi
   return 0
@@ -1002,7 +1284,8 @@ tui_frame() { # prints one full frame
   printf '  %s%s%s %s%s%s%s%s%s %s%s%s\n' "$C_CYAN" "$V" "$C_OFF" "$C_B" "$(pad "Galaxy DeX on your PC" $((BOX_W-2-${#ver}-7)))" "$C_OFF" "$C_DIM" "scrcpy $ver" "$C_OFF" "$C_CYAN" "$V" "$C_OFF"
   hline "$ML" "$MR"
   row_kv "Phone" "$TUI_PHONE" "$TUI_PHONE_C" "$TUI_BATT"
-  row_kv "Settings" "phone $screen $DOT $fullscreen $DOT $dmode $DOT server $smode $DOT mouse $mouse $DOT $res @ $dpi"
+  local cjk=""; if want_cjk; then cjk=" $DOT CJK"; fi
+  row_kv "Settings" "phone $screen $DOT $fullscreen $DOT $dmode $DOT server $smode $DOT mouse $mouse $DOT $res @ $dpi$cjk"
   hline "$ML" "$MR"
   local m1="" m2="" m3="" m4=""
   case "$last" in code) m1="last " ;; school) m2="last " ;; movie) m3="last " ;; mirror) m4="last " ;; esac
@@ -1010,6 +1293,7 @@ tui_frame() { # prints one full frame
   row_item 2 "School" "$(profile_desc school)" "$m2"
   row_item 3 "Movie" "$(profile_desc movie)" "$m3"
   row_item 4 "Mirror" "$(profile_desc mirror)" "$m4"
+  row_item a "App" "open one app in its own virtual screen (multi-window)"
   row ""
   row_item p "Pair" "Wi-Fi pairing with a code (no cable)"
   row_item c "Connect" "reconnect over Wi-Fi"
@@ -1019,6 +1303,7 @@ tui_frame() { # prints one full frame
   row_item f "Window" "toggle window / fullscreen start"
   row_item r "Size" "set window size and DPI"
   row_item m "Mouse" "real HID mouse (uhid) / injected touch (sdk)"
+  row_item i "Input" "CJK (Chinese pinyin...) via phone keyboard: on/off"
   row_item o "Display" "auto / overlay (One UI 9 windows) / virtual"
   row_item v "Server" "auto / patched (dex build) / stock scrcpy"
   row_item d "Doctor" "versions, devices, One UI check"
@@ -1052,6 +1337,46 @@ tui_run() { # tui_run FUNC ARGS... : run a command, then pause so the output can
   tui_pause
 }
 
+tui_app_picker() { # interactive app launcher from the TUI (runs in background for multi-window)
+  local input aliases
+  while :; do
+    printf '\033[H\033[2J'
+    say "${C_B}Open an app in its own virtual screen${C_OFF}"
+    say "${C_DIM}Each app opens in an independent window (mouse uncaptured, resizable).${C_OFF}"
+    say ""
+    aliases="$(app_aliases)"
+    if [ -n "$aliases" ]; then
+      say "${C_B}Saved aliases:${C_OFF}"
+      printf '%s\n' "$aliases" | sed 's/^/  /'
+      say ""
+    fi
+    say "${C_DIM}Tips: type an alias, app name (e.g. wechat), or package (e.g. com.tencent.mm).${C_OFF}"
+    say "${C_DIM}      Type '?' or '?keyword' to list installed phone apps. Empty = back.${C_OFF}"
+    read -r -p "  App > " input || true
+    [ -n "$input" ] || { printf '\033[2J'; return 0; }
+    case "$input" in
+      \?*)
+        say ""
+        cmd_apps "${input#\?}" || true
+        tui_pause ;;
+      *)
+        local prev_bg="$OPT_BG" rc
+        OPT_BG=1
+        cmd_app "$input"; rc=$?
+        OPT_BG="$prev_bg"
+        if [ "$rc" -eq 0 ]; then
+          tui_msg "Launched '$input' in its own window (press a again to open another app)." "$C_OK"
+        elif [ "$rc" -eq 2 ]; then
+          tui_msg "No phone found. Plug in USB, or press p to pair over Wi-Fi." "$C_WARN"
+        else
+          tui_msg "Could not launch '$input' (exit $rc)." "$C_WARN"
+        fi
+        printf '\033[2J'
+        return 0 ;;
+    esac
+  done
+}
+
 tui_menu() {
   need_tools
   local key last
@@ -1069,6 +1394,7 @@ tui_menu() {
       2) tui_run start school ;;
       3) tui_run start movie ;;
       4) tui_run start mirror ;;
+      a|A) tui_app_picker ;;
       p|P) tui_run cmd_pair ;;
       c|C) tui_run cmd_connect ;;
       w|W) tui_run cmd_wifi ;;
@@ -1093,6 +1419,9 @@ tui_menu() {
           sdk) cfg_set DEX_MOUSE uhid; tui_msg "Mouse: real HID mouse on the DeX display (title bars drag like native DeX; Alt releases the pointer)." "$C_OK" ;;
           *) cfg_set DEX_MOUSE sdk; tui_msg "Mouse: injected touch-style clicks (pointer never captured; window title bars may not drag on One UI 8.5+)." "$C_WARN" ;;
         esac ;;
+      i|I)
+        if [ "$(cfg_get DEX_CJK)" = 1 ]; then cfg_set DEX_CJK 0; tui_msg "CJK input off: the phone keyboard stays hidden on the DeX screen." "$C_OK"
+        else cfg_set DEX_CJK 1; tui_msg "CJK input on: the phone keyboard composes (candidates on DeX). Keep the PC on its English layout (Mac: ABC)." "$C_OK"; fi ;;
       u|U) cmd_update; return $? ;;
       h|H|'?') tui_run usage ;;
       s|S)
@@ -1118,7 +1447,7 @@ tui_menu() {
 }
 
 # --- main -------------------------------------------------------------------------------
-MODE=auto; OPT_RES=""; OPT_DPI=""; OPT_SCREEN=""; OPT_FULLSCREEN=""; OPT_FREEFORM=""; OPT_MOUSE=""; OPT_DISPLAY=""; OPT_SERVER=""; OPT_DEBUG=0; OPT_RAW=()
+MODE=auto; OPT_RES=""; OPT_DPI=""; OPT_SCREEN=""; OPT_FULLSCREEN=""; OPT_FREEFORM=""; OPT_MOUSE=""; OPT_DISPLAY=""; OPT_SERVER=""; OPT_IME=""; OPT_CJK=""; OPT_LANDSCAPE=0; OPT_FLEX=0; OPT_RESTART=0; OPT_KEEP_APP=""; OPT_NO_AUDIO=""; OPT_BG=0; OPT_DEBUG=0; OPT_RAW=()
 CMD=""
 if [ $# -gt 0 ]; then
   case "$1" in -*) ;; *) CMD="$1"; shift ;; esac
@@ -1143,6 +1472,16 @@ while [ $# -gt 0 ]; do
     --display=*) OPT_DISPLAY="${1#*=}"; shift ;;
     --server) [ $# -ge 2 ] || die "--server needs auto, patched or stock"; OPT_SERVER="$2"; shift 2 ;;
     --server=*) OPT_SERVER="${1#*=}"; shift ;;
+    --ime) [ $# -ge 2 ] || die "--ime needs hide, local, fallback or default"; OPT_IME="$2"; shift 2 ;;
+    --ime=*) OPT_IME="${1#*=}"; shift ;;
+    --cjk) OPT_CJK=1; shift ;;
+    --no-cjk) OPT_CJK=0; shift ;;
+    --landscape) OPT_LANDSCAPE=1; shift ;;
+    --flex) OPT_FLEX=1; shift ;;
+    --restart) OPT_RESTART=1; shift ;;
+    --keep-app) OPT_KEEP_APP=1; shift ;;
+    --no-audio) OPT_NO_AUDIO=1; shift ;;
+    --bg) OPT_BG=1; shift ;;
     --debug) OPT_DEBUG=1; shift ;;
     --menu|--tui) CMD=menu; shift ;;
     -h|--help) CMD=help; shift ;;
@@ -1159,6 +1498,7 @@ case "$OPT_DISPLAY" in ""|auto|overlay|virtual) ;; *) die "--display must be aut
 [ "$OPT_DISPLAY" != auto ] || OPT_DISPLAY=""
 case "$OPT_SERVER" in ""|auto|patched|stock) ;; *) die "--server must be auto, patched or stock" ;; esac
 [ "$OPT_SERVER" != auto ] || OPT_SERVER=""
+case "$OPT_IME" in ""|hide|local|fallback|default) ;; *) die "--ime must be hide, local, fallback or default" ;; esac
 
 if [ -z "$CMD" ]; then
   # No command: interactive menu on a terminal, otherwise the default profile (scripts, CI).
@@ -1168,6 +1508,8 @@ fi
 case "$CMD" in
   menu) tui_menu ;;
   code|school|movie|mirror) start "$CMD" ;;
+  app) cmd_app "${POS[0]:-}" ;;
+  apps) if [ "${#POS[@]}" -gt 0 ]; then cmd_apps "${POS[@]}"; else cmd_apps; fi ;;
   debug) OPT_DEBUG=1; start code ;;
   pair) cmd_pair ;;
   connect) cmd_connect "${POS[0]:-}" ;;
