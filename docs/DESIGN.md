@@ -63,6 +63,8 @@ Commands
 | `dex school` | profile **school** |
 | `dex movie` | profile **movie** + print the DRM note |
 | `dex mirror` | plain phone-screen mirror (no virtual display) for apps that misbehave in DeX |
+| `dex app <target>` | launch one app in its own independent virtual display (`--new-display` + `--no-vd-system-decorations` + `--flex-display` + `--start-app`); supports concurrent multi-window (`--bg`), `--landscape`, `--restart`, `--no-audio`, `--keep-app` |
+| `dex apps [query\|add\|rm]` | list saved `DEX_APP_*` aliases and installed phone apps (`scrcpy --list-apps`), or manage aliases |
 | `dex pair` | wireless pairing without a cable (Android "Pair device with pairing code") |
 | `dex connect [ip:port]` | connect over Wi-Fi (no arg → discover via mDNS, else last saved endpoint, else prompt) |
 | `dex wifi` | USB plugged → `adb tcpip 5555`, read phone Wi-Fi IP (`adb shell ip -f inet addr show wlan0`), connect, save endpoint; tell user to unplug (survives until phone reboot) |
@@ -222,6 +224,14 @@ Common to all DeX profiles (never restrict resizing or multitasking):
   with the UHID keyboard Samsung Keyboard still opened the on-screen keyboard for each text
   field. Hide = no IME window on that display; key events go to the app; scrcpy's cleanup
   restores the display's policy.
+- CJK input (`--cjk` / `--no-cjk`, config `DEX_CJK=1`, TUI `i`): with `--keyboard=uhid` scrcpy
+  forwards raw HID key codes and ignores SDL text input, so text composed by the PC's IME (macOS
+  Pinyin) is lost; `--keyboard=sdk` can't inject non-ASCII text either. The phone's keyboard app
+  must compose, which needs the IME window on the DeX display: CJK mode turns `hide`/`default`
+  into `--display-ime-policy=local` (explicit `--ime` always wins; `DEX_IME=local|fallback` is
+  kept). Start prints hints (PC on its English layout, phone language shortcut, paste) and on
+  macOS warns when `com.apple.HIToolbox AppleSelectedInputSources` has an input method selected.
+  `dex doctor` shows CJK mode, the resulting IME policy and the phone's default IME.
 - `--turn-screen-off` is opt-in (`--screen off`): on some Galaxy phones the panel-off puts the
   phone into doze and the DeX display freezes; `dex wake` recovers. Default `on`, `dim` is the safe
   "dark phone" alternative (brightness 0, restored afterwards).
@@ -266,7 +276,7 @@ Config file (KEY=VALUE, `#` comments) keys: `DEX_LAST_ENDPOINT`, `DEX_LAST_IP`,
 version), `DEX_SERVER` (patched|stock, unset = patched when installed on SDK ≥ 37), `DEX_MOUSE`
 (uhid|sdk, unset = by Android version),
 `DEX_FORCE_DESKTOP` (0|1), `DEX_MOUSE_ACCEL` (0|1), `DEX_VIDEO_BUFFER` (ms), `DEX_IME`
-(hide|local|fallback|default), `DEX_LAST_PROFILE`, `DEX_KEYBOARD_HINT_SHOWN`. Write config safely
+(hide|local|fallback|default), `DEX_CJK` (0|1), `DEX_LAST_PROFILE`, `DEX_KEYBOARD_HINT_SHOWN`. Write config safely
 (replace key line or append).
 
 Screen size detection: Linux `xrandr --current` (primary or first connected) or

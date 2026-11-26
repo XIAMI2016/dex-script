@@ -100,6 +100,8 @@ Everything is also a plain command, for scripts and shortcuts:
 | `dex school` | DeX with more workspace (Word / Excel side by side) |
 | `dex movie` | DeX with higher bitrate + H.265 + smoother audio |
 | `dex mirror` | Plain phone-screen mirror, no DeX |
+| `dex app <target>` | Open a single app in its own independent virtual screen (one app = one resizable window, supports multiple windows at once) |
+| `dex apps [query\|add\|rm]` | List saved aliases and installed phone apps, or save/remove shortcuts (`dex apps add wx com.tencent.mm`) |
 | `dex pair` | Wireless pairing with a 6-digit code (no cable). Once per PC: `dex` remembers the phone |
 | `dex connect [ip:port]` | Reconnect over Wi-Fi (auto-discovers the phone; a remembered phone only needs the new port) |
 | `dex wifi` | USB plugged → switch to Wi-Fi, then unplug (until phone reboot) |
@@ -111,8 +113,46 @@ Everything is also a plain command, for scripts and shortcuts:
 
 Options: `--res 1920x1080`, `--dpi 140`, `--usb`, `--wifi`, `--screen on|dim|off`,
 `--fullscreen` (start at your monitor's resolution, like a real DeX monitor), `--no-freeform`,
-`--mouse uhid|sdk`, `--display auto|overlay|virtual`, `--server auto|patched|stock`, `--debug`,
+`--mouse uhid|sdk`, `--display auto|overlay|virtual`, `--server auto|patched|stock`,
+`--cjk` / `--no-cjk` (Chinese/Japanese/Korean input via the phone keyboard),
+`--ime hide|local|fallback|default`, `--landscape`, `--restart`, `--keep-app`, `--no-audio`, `--bg` (for `dex app`), `--debug`,
 and `-- <extra scrcpy args>`.
+
+### Single-app virtual screens (`dex app` / `dex apps`)
+
+Open individual phone apps directly in their own independent PC windows — each `dex app` creates a
+dedicated virtual display without DeX chrome (`--no-vd-system-decorations`) at your phone's native
+resolution and DPI (pass `--landscape` for `1920x1080/240` or `--flex` to resize the virtual display
+dynamically), keeps the PC mouse uncaptured (`--mouse=sdk`), and destroys the app on that virtual
+display when you close its window (pass `--keep-app` to move it back to the phone instead).
+
+```bash
+dex apps add wx com.tencent.mm            # save a shortcut alias
+dex app wx --bg                           # open WeChat in a native-ratio portrait window
+dex app bili --landscape --no-audio --bg  # open a second app in landscape simultaneously
+dex apps firefox                          # search installed apps on the phone
+```
+
+You can also press `a` in the interactive `dex` menu to pick or search apps and launch multiple
+windows in parallel.
+
+### DexBar (macOS Menu Bar App)
+
+For macOS 14+, [`macos/`](macos/) provides **DexBar**, a native SwiftUI menu bar companion app (`356×536` popover + standalone Settings window) built around low-power daily use:
+
+- **Quick Launch & Dock Integration**: Displays connected phone model, USB/Wi-Fi badge, battery level, a pinned 5-app grid, and User/All app search. Supports **single-instance** window activation (clicking an already-open app brings it to the front), automatic `am force-stop` when closing the last window, and per-app macOS `.app` wrappers with real app icons + a bottom-right **phone badge** in the Dock and `Cmd+Tab`.
+- **Mirror & Full DeX**: One-click **Mirror** (`macbook.and.iphone`) and **Full DeX** (`display`) buttons in the top-right header.
+- **Smart Screen Power & Low-Power Monitoring**:
+  - Native footer switches for **CJK** input, **Sleep** (`KEYCODE_SLEEP`), and **Screen Off** (physical display power via control-only `scrcpy-server`, equivalent to `Cmd+O`).
+  - Automatic power policy: single-app sessions turn off the physical screen while staying awake; Full DeX keeps the screen on until unlocked and then turns off the physical screen; Mirror always keeps the screen on; closing all running sessions automatically sleeps the phone.
+  - Background polling checks only local `adb devices -l` every 10s (zero phone-side shell calls when idle), and the top performance strip (`CPU / RAM / Temp`) supports `Manual / 2s / 5s / 10s / 20s / 30s` intervals with a manual refresh button.
+- **Standalone Settings Window**: Two-column Settings window with live search filtering for **Home Layout** (toggle performance strip, CPU/RAM/Temp, CJK, Sleep, Screen Off, Pinned grid), **Quality & Performance** presets (`Power Saver` / `Balanced` / `Smooth` / `Custom`, FPS, USB/Wi-Fi bitrate, DPI, resolutions, mute audio), **Window & Power** behaviors, and **Cache Management**.
+
+```bash
+cd macos
+./build-app.sh --install
+open ~/Applications/DexBar.app
+```
 
 Profiles only change quality settings. Every profile keeps the window resizable and DeX fully
 multitasking. Closing the window doesn't kill your apps; they move back to the phone.
@@ -120,8 +160,8 @@ multitasking. Closing the window doesn't kill your apps; they move back to the p
 Settings persist in `~/.config/dex/config` (Windows: `%APPDATA%\dex\config`), e.g.
 `DEX_SCREEN=dim`, `DEX_FULLSCREEN=1`, `DEX_DPI=150`, `DEX_RES=2560x1440`, `DEX_SHORTCUT_MOD=lalt`,
 `DEX_MOUSE=sdk`, `DEX_MOUSE_ACCEL=1`, `DEX_VIDEO_BUFFER=50`, `DEX_IME=local`, `DEX_DISPLAY=virtual`,
-`DEX_SERVER=stock`, `DEX_EXTRA_ARGS=...`. The menu keys
-`s`, `f`, `r`, `m`, `o` and `v` write these for you.
+`DEX_SERVER=stock`, `DEX_CJK=1`, `DEX_EXTRA_ARGS=...`. The menu keys
+`s`, `f`, `r`, `m`, `i`, `o` and `v` write these for you.
 
 ### Windows on One UI 8.5 / 9: patched server or overlay display
 
@@ -250,6 +290,15 @@ YouTube, local video files, Plex/Jellyfin and most non-DRM players work fine in 
 - **The on-screen keyboard pops up for every text field**: `dex` hides it on the DeX screen
   (`--display-ime-policy=hide`); your PC keyboard keeps typing. Set `DEX_IME=local` to get it
   back inside DeX, or `DEX_IME=default` to leave Android's choice.
+- **Chinese pinyin (or Japanese / Korean) can't be typed**: the PC keyboard reaches the phone as
+  a real HID keyboard, so scrcpy only forwards raw keys; text composed by the PC's input method
+  (macOS Pinyin etc.) is dropped. Let the phone compose instead: press `i` in the menu (or
+  `--cjk`, config `DEX_CJK=1`). The phone's keyboard app then shows its candidate bar on the DeX
+  screen (`--display-ime-policy=local`). Switch the **PC to its English layout** (macOS: ABC)
+  while typing in DeX, enable Chinese in the phone's keyboard app and switch languages with its
+  physical-keyboard shortcut (Samsung Keyboard: Shift+Space; `dex keyboard`). On macOS
+  Ctrl+Space and Caps Lock change the Mac's input source and never reach the phone. For a quick
+  sentence, copy it on the PC and paste with `Cmd+V` / `Ctrl+V` in DeX.
 
 ## How it works
 
@@ -264,3 +313,9 @@ display appears. With the overlay display (One UI 8.5/9, stock server) it first 
 global overlay_display_devices WxH/DPI`, waits for the overlay display id, forces freeform on it
 and mirrors it with `--display-id=<id>`; when DeX closes it deletes the setting again. See
 [docs/DESIGN.md](docs/DESIGN.md) for why.
+
+## Acknowledgments
+
+This project is forked from and inspired by **[ErenKaynak/dex-script](https://github.com/ErenKaynak/dex-script)** by [@ErenKaynak](https://github.com/ErenKaynak). Huge thanks to the original author for designing the clean CLI workflow, One UI 8.5+/9 overlay & patched-server workarounds, and zero-dependency setup experience.
+
+Built on top of **[Genymobile/scrcpy](https://github.com/Genymobile/scrcpy)** and Android `adb`.
