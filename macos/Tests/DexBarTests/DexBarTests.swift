@@ -1,0 +1,234 @@
+import DexBarCore
+import Foundation
+import XCTest
+
+final class DexBarTests: XCTestCase {
+    func testParsePreferredDevicePrefersUSBAndSkipsOffline() {
+        let output = """
+        List of devices attached
+        192.168.1.5:37123      offline product:x model:SM_L3150
+        192.168.1.8:41000      device product:e2q model:SM_S9260
+        R5CX1234567            device usb:1-2 product:e2q model:SM_S9260
+        """
+        let preferred = AdbService.parsePreferredDevice(output)
+        XCTAssertEqual(preferred?.0, "R5CX1234567")
+        XCTAssertEqual(preferred?.1, .usb)
+
+        let wifiOnly = """
+        List of devices attached
+        192.168.1.8:41000      device product:e2q model:SM_S9260
+        """
+        let wifi = AdbService.parsePreferredDevice(wifiOnly)
+        XCTAssertEqual(wifi?.0, "192.168.1.8:41000")
+        XCTAssertEqual(wifi?.1, .wifi)
+    }
+
+    func testParseDeviceProps() {
+        XCTAssertEqual(AdbService.parseBatteryLevel("  status: 2\n  level: 87\n"), 87)
+        XCTAssertEqual(AdbService.parseOneUIVersion("90000\n"), "9.0")
+        XCTAssertTrue(AdbService.parseIsScreenAwake("  mWakefulness=Awake"))
+        XCTAssertFalse(AdbService.parseIsScreenAwake("  mWakefulness=Dozing"))
+        XCTAssertFalse(AdbService.parseIsScreenAwake("  mWakefulness=Asleep"))
+    }
+
+    func testMergeAppListsIncludesMissingThirdPartyAppsAndWrappedNames() {
+        let scrcpyOut = """
+        [server] INFO: List of apps:
+         * Camera                         com.sec.android.app.camera
+         * Live Transcribe & Sound Notifications
+                                          com.google.audio.scribe
+         - Chrome                         com.android.chrome
+         - Amap                           com.autonavi.minimap
+        """
+        let pmOut = """
+        package:com.android.chrome
+        package:com.tencent.mm
+        """
+
+        let merged = AdbService.mergeAppLists(
+            scrcpyListOutput: scrcpyOut,
+            pmThirdPartyOutput: pmOut,
+            customNames: [:]
+        )
+
+        let byPkg = Dictionary(uniqueKeysWithValues: merged.map { ($0.packageName, $0) })
+        XCTAssertEqual(byPkg["com.sec.android.app.camera"]?.isSystem, true)
+        XCTAssertEqual(byPkg["com.google.audio.scribe"]?.englishName, "Live Transcribe & Sound Notifications")
+        XCTAssertEqual(byPkg["com.autonavi.minimap"]?.displayName, "高德地图")
+        XCTAssertEqual(byPkg["com.tencent.mm"]?.displayName, "微信")
+        XCTAssertEqual(byPkg["com.tencent.mm"]?.isSystem, false)
+        XCTAssertTrue(byPkg["com.tencent.mm"]?.matches(query: "微信") == true)
+        XCTAssertTrue(byPkg["com.autonavi.minimap"]?.matches(query: "amap") == true)
+    }
+
+    func testScrcpyLauncherArgumentBuilder() {
+        let app = PhoneApp(packageName: "com.tencent.mm", englishName: "WeChat", customName: "微信")
+        let settings = AppSettings(cjkEnabled: true, muteAudio: false, dpi: 560, restartOnLaunch: true, keepAppOnClose: false)
+
+        let portraitArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: settings,
+            landscape: false,
+            transport: .usb
+        )
+        XCTAssertTrue(portraitArgs.contains("--new-display=/560"))
+        XCTAssertTrue(portraitArgs.contains("--no-vd-system-decorations"))
+        XCTAssertTrue(portraitArgs.contains("--start-app=+com.tencent.mm"))
+        XCTAssertTrue(portraitArgs.contains("--mouse=sdk"))
+        XCTAssertTrue(portraitArgs.contains("--display-ime-policy=local"))
+        XCTAssertTrue(portraitArgs.contains("--stay-awake"))
+        XCTAssertFalse(portraitArgs.contains("--no-vd-destroy-content"))
+        XCTAssertFalse(portraitArgs.contains("--no-audio"))
+
+        let wifiLandscape = ScrcpyLauncher.buildAppArguments(
+            serial: "192.168.1.8:41000",
+            app: app,
+            settings: AppSettings(cjkEnabled: false, muteAudio: true, dpi: 560, restartOnLaunch: false, keepAppOnClose: true),
+            landscape: true,
+            transport: .wifi
+        )
+        XCTAssertTrue(wifiLandscape.contains("--new-display=1920x1080/240"))
+        XCTAssertTrue(wifiLandscape.contains("--start-app=com.tencent.mm"))
+        XCTAssertTrue(wifiLandscape.contains("--display-ime-policy=hide"))
+        XCTAssertTrue(wifiLandscape.contains("--video-bit-rate=6M"))
+        XCTAssertTrue(wifiLandscape.contains("--video-buffer=50"))
+        XCTAssertTrue(wifiLandscape.contains("--no-audio"))
+        XCTAssertTrue(wifiLandscape.contains("--no-vd-destroy-content"))
+    }
+
+    func testApkIconExtractorRanking() {
+        let entries = [
+            "res/mipmap-hdpi-v4/ic_launcher.png",
+            "res/mipmap-xxxhdpi-v4/ic_launcher_round.webp",
+            "res/mipmap-xxhdpi-v4/ic_launcher.png",
+            "res/drawable-xxxhdpi/ic_launcher_background.png",
+            "res/drawable-xhdpi/btn_bg.9.png"
+        ]
+        let ranked = ApkIconExtractor.rankIconEntries(entries)
+        XCTAssertEqual(ranked.first, "res/mipmap-xxxhdpi-v4/ic_launcher_round.webp")
+        XCTAssertFalse(ranked.contains("res/drawable-xhdpi/btn_bg.9.png"))
+
+        let pmPath = """
+        package:/data/app/~~abc/com.example-xyz/split_config.arm64_v8a.apk
+        package:/data/app/~~abc/com.example-xyz/base.apk
+        """
+        XCTAssertEqual(ApkIconExtractor.parseBaseApkPath(pmPath), "/data/app/~~abc/com.example-xyz/base.apk")
+    }
+
+    func testConfigBridgeReadWrite() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-test-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let bridge = ConfigBridge(configDir: tmp)
+        bridge.setConfigValue(key: "DEX_APP_DPI", value: "560")
+        bridge.saveCJK(false)
+
+        let settings = bridge.loadSettings()
+        XCTAssertEqual(settings.dpi, 560)
+        XCTAssertFalse(settings.cjkEnabled)
+
+        bridge.saveGuiState(GuiState(pinnedPackages: ["com.tencent.mm"], customNames: ["com.tencent.mm": "微信"]))
+        let loadedGui = bridge.loadGuiState()
+        XCTAssertEqual(loadedGui.pinnedPackages, ["com.tencent.mm"])
+        XCTAssertEqual(loadedGui.customNames["com.tencent.mm"], "微信")
+    }
+
+    func testBinaryStringPoolUTF8Decoding() {
+        // Minimal UTF-8 StringPool with 2 strings: "application" and "res/4x.webp"
+        var chunk = Data()
+        func appendU16(_ v: UInt16) {
+            chunk.append(UInt8(v & 0xFF))
+            chunk.append(UInt8((v >> 8) & 0xFF))
+        }
+        func appendU32(_ v: UInt32) {
+            chunk.append(UInt8(v & 0xFF))
+            chunk.append(UInt8((v >> 8) & 0xFF))
+            chunk.append(UInt8((v >> 16) & 0xFF))
+            chunk.append(UInt8((v >> 24) & 0xFF))
+        }
+
+        let s0 = Data([11, 11] + Array("application".utf8) + [0])
+        let s1 = Data([11, 11] + Array("res/4x.webp".utf8) + [0])
+        let stringsStart: UInt32 = 28 + 8 // header + 2 offsets
+        let totalSize: UInt32 = stringsStart + UInt32(s0.count + s1.count)
+
+        appendU16(0x0001) // RES_STRING_POOL_TYPE
+        appendU16(28)     // headerSize
+        appendU32(totalSize)
+        appendU32(2)      // stringCount
+        appendU32(0)      // styleCount
+        appendU32(0x100)  // UTF-8 flag
+        appendU32(stringsStart)
+        appendU32(0)      // stylesStart
+        appendU32(0)      // offset 0
+        appendU32(UInt32(s0.count)) // offset 1
+        chunk.append(s0)
+        chunk.append(s1)
+
+        let parsed = AndroidBinaryResourceParser.parseStringPool(data: chunk, chunkOffset: 0, chunkSize: chunk.count)
+        XCTAssertEqual(parsed, ["application", "res/4x.webp"])
+    }
+
+    func testDisplayPowerPacketAndVersionParsing() {
+        XCTAssertEqual(ScrcpyDisplayPowerService.buildDisplayPowerPacket(on: false), [0x0A, 0x00])
+        XCTAssertEqual(ScrcpyDisplayPowerService.buildDisplayPowerPacket(on: true), [0x0A, 0x01])
+        XCTAssertEqual(
+            ScrcpyDisplayPowerService.parseScrcpyVersion("scrcpy 5.0.1 <https://github.com/Genymobile/scrcpy>\n"),
+            "5.0.1"
+        )
+        XCTAssertNil(ScrcpyDisplayPowerService.parseScrcpyVersion("unknown tool"))
+    }
+
+    func testDisplayPowerStateParsing() {
+        // Awake + SurfaceFlinger Off (scrcpy Cmd+O) => screen is OFF
+        XCTAssertFalse(
+            AdbService.parseIsScreenOn(
+                surfaceFlingerOutput: "  powerMode=Off (0)\n",
+                powerOutput: "  mWakefulness=Awake\n"
+            )
+        )
+        // Awake + SurfaceFlinger Normal => screen is ON
+        XCTAssertTrue(
+            AdbService.parseIsScreenOn(
+                surfaceFlingerOutput: "  powerMode=Normal (2)\n",
+                powerOutput: "  mWakefulness=Awake\n"
+            )
+        )
+        // System Asleep => screen is OFF even if SurfaceFlinger output is empty
+        XCTAssertFalse(
+            AdbService.parseIsScreenOn(
+                surfaceFlingerOutput: "",
+                powerOutput: "  mWakefulness=Asleep\n"
+            )
+        )
+    }
+
+    func testPerformanceMetricsParsing() {
+        let s1 = AdbService.parseProcStatCpu("cpu  1000 100 400 8000 500 0 0 0 0 0\n")
+        let s2 = AdbService.parseProcStatCpu("cpu  1200 100 500 8600 600 0 0 0 0 0\n")
+        XCTAssertNotNil(s1)
+        XCTAssertNotNil(s2)
+        // deltaTotal = 1000, deltaIdle = 700 => busy = 300 => 30%
+        XCTAssertEqual(AdbService.computeCpuPercent(previous: s1!, current: s2!), 30)
+
+        let topOut = """
+        Tasks: 412 total,   1 running, 411 sleeping
+        Mem:  11744051K total,  7000000K used
+        800%cpu  120%user   0%nice   80%sys 600%idle   0%iow   0%irq   0%sirq   0%host
+        """
+        XCTAssertEqual(AdbService.parseTopCpuPercent(topOut), 25)
+
+        let memOut = """
+        MemTotal:       12288000 kB
+        MemFree:          512000 kB
+        MemAvailable:    4915200 kB
+        """
+        let mem = AdbService.parseMemInfo(memOut)
+        XCTAssertEqual(mem?.totalMB, 12000)
+        XCTAssertEqual(mem?.usedMB, 7200)
+        XCTAssertEqual(mem?.percent, 60)
+
+        XCTAssertEqual(AdbService.parseBatteryTemperature("  level: 85\n  temperature: 342\n"), 34.2)
+    }
+}

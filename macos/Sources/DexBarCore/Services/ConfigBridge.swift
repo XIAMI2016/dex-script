@@ -1,0 +1,128 @@
+import Foundation
+
+public final class ConfigBridge {
+    public let configDir: URL
+    public var configFile: URL { configDir.appendingPathComponent("config") }
+    public var guiFile: URL { configDir.appendingPathComponent("gui.json") }
+
+    public static let builtInChineseNames: [String: String] = [
+        "com.tencent.mm": "微信",
+        "com.tencent.mobileqq": "QQ",
+        "com.tencent.wework": "企业微信",
+        "tv.danmaku.bili": "哔哩哔哩",
+        "com.autonavi.minimap": "高德地图",
+        "com.baidu.BaiduMap": "百度地图",
+        "com.xingin.xhs": "小红书",
+        "com.ss.android.ugc.aweme": "抖音",
+        "com.eg.android.AlipayGphone": "支付宝",
+        "com.taobao.taobao": "淘宝",
+        "com.jingdong.app.mall": "京东",
+        "com.xunmeng.pinduoduo": "拼多多",
+        "com.sankuai.meituan": "美团",
+        "com.netease.cloudmusic": "网易云音乐",
+        "com.tencent.qqmusic": "QQ 音乐",
+        "com.sina.weibo": "微博",
+        "com.zhihu.android": "知乎",
+        "com.cn21.ecloud": "天翼云盘",
+        "com.baidu.netdisk": "百度网盘",
+        "com.alibaba.android.rimet": "钉钉",
+        "com.ss.android.lark": "飞书",
+        "com.android.chrome": "Chrome",
+        "com.google.android.youtube": "YouTube",
+        "org.telegram.messenger": "Telegram",
+        "com.spotify.music": "Spotify",
+        "notion.id": "Notion",
+        "com.openai.chatgpt": "ChatGPT",
+        "com.github.android": "GitHub"
+    ]
+
+    public init(configDir: URL) {
+        self.configDir = configDir
+    }
+
+    public func readConfigValues() -> [String: String] {
+        guard let content = try? String(contentsOf: configFile, encoding: .utf8) else {
+            return [:]
+        }
+        return Self.parseKeyValueConfig(content)
+    }
+
+    public static func parseKeyValueConfig(_ content: String) -> [String: String] {
+        var result: [String: String] = [:]
+        for rawLine in content.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            guard let eqIdx = line.firstIndex(of: "=") else { continue }
+            let key = String(line[..<eqIdx]).trimmingCharacters(in: .whitespaces)
+            var val = String(line[line.index(after: eqIdx)...]).trimmingCharacters(in: .whitespaces)
+            if val.hasPrefix("\"") && val.hasSuffix("\"") && val.count >= 2 {
+                val = String(val.dropFirst().dropLast())
+            }
+            if !key.isEmpty {
+                result[key] = val
+            }
+        }
+        return result
+    }
+
+    public func setConfigValue(key: String, value: String) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+
+        let existing = (try? String(contentsOf: configFile, encoding: .utf8)) ?? ""
+        var lines = existing.isEmpty ? [] : existing.components(separatedBy: .newlines)
+        // Remove trailing empty line to avoid accumulating blank lines
+        if lines.last == "" { lines.removeLast() }
+
+        var replaced = false
+        for i in lines.indices {
+            if lines[i].hasPrefix("\(key)=") {
+                lines[i] = "\(key)=\(value)"
+                replaced = true
+            }
+        }
+        if !replaced {
+            lines.append("\(key)=\(value)")
+        }
+
+        let output = lines.joined(separator: "\n") + "\n"
+        try? output.write(to: configFile, atomically: true, encoding: .utf8)
+    }
+
+    public func loadSettings() -> AppSettings {
+        let cfg = readConfigValues()
+        let cjk = cfg["DEX_CJK"] == nil ? true : (cfg["DEX_CJK"] == "1")
+        let mute = cfg["DEX_APP_AUDIO"] == "0"
+        let dpi = cfg["DEX_APP_DPI"].flatMap { Int($0) } ?? 560
+        let keep = cfg["DEX_APP_KEEP"] == "1"
+        return AppSettings(
+            cjkEnabled: cjk,
+            muteAudio: mute,
+            dpi: dpi,
+            restartOnLaunch: true,
+            keepAppOnClose: keep
+        )
+    }
+
+    public func saveCJK(_ enabled: Bool) {
+        setConfigValue(key: "DEX_CJK", value: enabled ? "1" : "0")
+    }
+
+    public func loadGuiState() -> GuiState {
+        guard let data = try? Data(contentsOf: guiFile),
+              let state = try? JSONDecoder().decode(GuiState.self, from: data) else {
+            return GuiState()
+        }
+        return state
+    }
+
+    public func saveGuiState(_ state: GuiState) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(state) {
+            try? data.write(to: guiFile, options: .atomic)
+        }
+    }
+}
