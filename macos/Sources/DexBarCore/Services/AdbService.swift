@@ -7,35 +7,48 @@ public final class AdbService {
         self.tools = tools
     }
 
-    public func detectDevice() async -> PhoneDevice? {
+    /// Lightweight connection probe using only local `adb devices -l` (zero phone-side shell calls).
+    public func detectConnectedSerial() async -> (String, DeviceTransport)? {
         let devRes = await ShellRunner.run(
             executable: tools.adbPath,
             arguments: ["devices", "-l"],
             timeout: 5
         )
         guard devRes.exitCode == 0 else { return nil }
-        guard let (serial, transport) = Self.parsePreferredDevice(devRes.stdout) else {
+        return Self.parsePreferredDevice(devRes.stdout)
+    }
+
+    public func detectDevice() async -> PhoneDevice? {
+        guard let (serial, transport) = await detectConnectedSerial() else {
             return nil
         }
 
-        async let marketNameRes = shell(serial: serial, ["getprop", "ro.product.marketname"])
-        async let modelRes = shell(serial: serial, ["getprop", "ro.product.model"])
-        async let batteryRes = shell(serial: serial, ["dumpsys", "battery"])
-        async let oneUIRes = shell(serial: serial, ["getprop", "ro.build.version.oneui"])
-        async let screenRes = shell(
-            serial: serial,
-            ["dumpsys power 2>/dev/null | grep -m1 mWakefulness=; echo ---SF---; dumpsys SurfaceFlinger 2>/dev/null | grep -m1 powerMode="]
-        )
+        let script = """
+        echo "---MKT---"
+        getprop ro.product.marketname 2>/dev/null
+        echo "---MOD---"
+        getprop ro.product.model 2>/dev/null
+        echo "---OUI---"
+        getprop ro.build.version.oneui 2>/dev/null
+        echo "---BAT---"
+        dumpsys battery 2>/dev/null | grep -E "level:"
+        echo "---PWR---"
+        dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
+        echo "---SF---"
+        dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode="
+        """
+        let raw = await shell(serial: serial, [script], timeout: 5)
+        let sections = Self.parseSections(raw)
 
-        let market = (await marketNameRes).trimmingCharacters(in: .whitespacesAndNewlines)
-        let model = (await modelRes).trimmingCharacters(in: .whitespacesAndNewlines)
+        let market = (sections["MKT"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = (sections["MOD"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let name = !market.isEmpty ? market : (!model.isEmpty ? model : serial)
 
-        let battery = Self.parseBatteryLevel(await batteryRes)
-        let oneUI = Self.parseOneUIVersion(await oneUIRes)
-        let screenParts = (await screenRes).components(separatedBy: "---SF---")
-        let powerOut = screenParts.first ?? ""
-        let sfOut = screenParts.count > 1 ? screenParts[1] : ""
+        let battery = Self.parseBatteryLevel(sections["BAT"] ?? "")
+        let oneUI = Self.parseOneUIVersion(sections["OUI"] ?? "")
+        let powerOut = sections["PWR"] ?? ""
+        let sfOut = sections["SF"] ?? ""
+        let awake = Self.parseIsScreenAwake(powerOut)
         let screenOn = Self.parseIsScreenOn(surfaceFlingerOutput: sfOut, powerOutput: powerOut)
 
         return PhoneDevice(
@@ -44,57 +57,94 @@ public final class AdbService {
             transport: transport,
             batteryLevel: battery,
             oneUIVersion: oneUI,
-            isScreenOn: screenOn
+            isScreenOn: screenOn,
+            isSystemAwake: awake
         )
     }
 
-    public func wakeScreen(serial: String) async {
-        _ = await shell(serial: serial, ["input", "-d", "0", "keyevent", "KEYCODE_WAKEUP"])
-        _ = await shell(serial: serial, ["input", "keyevent", "KEYCODE_WAKEUP"])
+    public func sleepScreen(serial: String) async {
+        _ = await shell(serial: serial, ["input", "keyevent", "KEYCODE_SLEEP"], timeout: 4)
     }
 
-    /// Fetches physical screen power state, wakefulness, battery level, and CPU/RAM/temp metrics
-    /// in a single lightweight `adb shell` round-trip.
+    public func wakeScreen(serial: String) async {
+        _ = await shell(serial: serial, ["input", "-d", "0", "keyevent", "KEYCODE_WAKEUP"], timeout: 4)
+        _ = await shell(serial: serial, ["input", "keyevent", "KEYCODE_WAKEUP"], timeout: 4)
+    }
+
+    public func forceStopApp(serial: String, packageName: String) async {
+        _ = await shell(serial: serial, ["am", "force-stop", packageName], timeout: 4)
+    }
+
+    /// Fetches physical screen power state, wakefulness, battery level, and optional CPU/RAM/temp metrics
+    /// in a single lightweight `adb shell` round-trip. Never invokes heavy `top`.
     public func fetchLiveSnapshot(
         serial: String,
-        previousCpuSample: CpuSample?
+        previousCpuSample: CpuSample?,
+        includeMetrics: Bool = true
     ) async -> DevicePollSnapshot {
-        let script = """
-        echo "---STAT---"
-        head -n 1 /proc/stat 2>/dev/null
-        echo "---MEM---"
-        head -n 5 /proc/meminfo 2>/dev/null
-        echo "---BAT---"
-        dumpsys battery 2>/dev/null | grep -E "level:|temperature:"
-        echo "---PWR---"
-        dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
-        echo "---SF---"
-        dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode="
-        """
+        let script: String
+        if includeMetrics {
+            script = """
+            echo "---STAT---"
+            head -n 1 /proc/stat 2>/dev/null
+            echo "---LOAD---"
+            cat /proc/loadavg 2>/dev/null
+            echo "---NPROC---"
+            nproc 2>/dev/null
+            echo "---MEM---"
+            head -n 5 /proc/meminfo 2>/dev/null
+            echo "---BAT---"
+            dumpsys battery 2>/dev/null | grep -E "level:|temperature:"
+            echo "---PWR---"
+            dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
+            echo "---SF---"
+            dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode="
+            """
+        } else {
+            script = """
+            echo "---BAT---"
+            dumpsys battery 2>/dev/null | grep -E "level:"
+            echo "---PWR---"
+            dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
+            echo "---SF---"
+            dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode="
+            """
+        }
         let raw = await shell(serial: serial, [script], timeout: 4)
         let sections = Self.parseSections(raw)
 
-        let statSection = sections["STAT"] ?? ""
-        let memSection = sections["MEM"] ?? ""
         let batSection = sections["BAT"] ?? ""
         let pwrSection = sections["PWR"] ?? ""
         let sfSection = sections["SF"] ?? ""
 
-        let currentSample = Self.parseProcStatCpu(statSection)
-        var cpuPercent: Int?
-        if let prev = previousCpuSample, let curr = currentSample {
-            cpuPercent = Self.computeCpuPercent(previous: prev, current: curr)
-        } else if currentSample == nil {
-            // Fallback for Android builds that restrict /proc/stat for shell UID
-            let topOut = await shell(serial: serial, ["top -b -n 1 2>/dev/null | head -n 5"], timeout: 4)
-            cpuPercent = Self.parseTopCpuPercent(topOut)
-        }
-
-        let mem = Self.parseMemInfo(memSection)
         let batteryLevel = Self.parseBatteryLevel(batSection)
-        let tempC = Self.parseBatteryTemperature(batSection)
         let awake = Self.parseIsScreenAwake(pwrSection)
         let screenOn = Self.parseIsScreenOn(surfaceFlingerOutput: sfSection, powerOutput: pwrSection)
+
+        var currentSample: CpuSample?
+        var cpuPercent: Int?
+        var mem: (usedMB: Int, totalMB: Int, percent: Int)?
+        var tempC: Double?
+
+        if includeMetrics {
+            let statSection = sections["STAT"] ?? ""
+            let loadSection = sections["LOAD"] ?? ""
+            let nprocSection = sections["NPROC"] ?? ""
+            let memSection = sections["MEM"] ?? ""
+
+            currentSample = Self.parseProcStatCpu(statSection)
+            if let prev = previousCpuSample, let curr = currentSample {
+                cpuPercent = Self.computeCpuPercent(previous: prev, current: curr)
+            } else {
+                // Fallback for the first /proc/stat baseline sample or Android builds that restrict /proc/stat
+                cpuPercent = Self.parseLoadAvgCpuPercent(
+                    loadavgOutput: loadSection,
+                    coreCountOutput: nprocSection
+                )
+            }
+            mem = Self.parseMemInfo(memSection)
+            tempC = Self.parseBatteryTemperature(batSection)
+        }
 
         let metrics = DeviceMetrics(
             cpuPercent: cpuPercent,
@@ -251,6 +301,19 @@ public final class AdbService {
         guard deltaTotal > 0 else { return nil }
         let busy = deltaTotal > deltaIdle ? (deltaTotal - deltaIdle) : 0
         let pct = Int((Double(busy) / Double(deltaTotal) * 100.0).rounded())
+        return min(max(pct, 0), 100)
+    }
+
+    /// Estimates CPU load percentage from `/proc/loadavg` (1-min load / core count) when `/proc/stat` is restricted.
+    public static func parseLoadAvgCpuPercent(loadavgOutput: String, coreCountOutput: String) -> Int? {
+        let firstToken = loadavgOutput
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(whereSeparator: { $0 == " " || $0 == "\t" })
+            .first
+        guard let token = firstToken, let load1 = Double(token) else { return nil }
+        let cores = Int(coreCountOutput.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 8
+        let safeCores = max(1, cores)
+        let pct = Int((load1 / Double(safeCores) * 100.0).rounded())
         return min(max(pct, 0), 100)
     }
 

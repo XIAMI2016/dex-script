@@ -91,17 +91,34 @@ public final class ConfigBridge {
 
     public func loadSettings() -> AppSettings {
         let cfg = readConfigValues()
-        let cjk = cfg["DEX_CJK"] == nil ? true : (cfg["DEX_CJK"] == "1")
-        let mute = cfg["DEX_APP_AUDIO"] == "0"
-        let dpi = cfg["DEX_APP_DPI"].flatMap { Int($0) } ?? 560
-        let keep = cfg["DEX_APP_KEEP"] == "1"
-        return AppSettings(
-            cjkEnabled: cjk,
-            muteAudio: mute,
-            dpi: dpi,
-            restartOnLaunch: true,
-            keepAppOnClose: keep
-        )
+        var settings = loadGuiState().settings ?? AppSettings()
+        if let cjkRaw = cfg["DEX_CJK"] {
+            settings.cjkEnabled = (cjkRaw == "1")
+        }
+        if let audioRaw = cfg["DEX_APP_AUDIO"] {
+            settings.muteAudio = (audioRaw == "0")
+        }
+        if let dpiRaw = cfg["DEX_APP_DPI"], let dpiVal = Int(dpiRaw) {
+            settings.dpi = dpiVal
+        }
+        if let keepRaw = cfg["DEX_APP_KEEP"] {
+            settings.keepAppOnClose = (keepRaw == "1")
+        }
+        return settings
+    }
+
+    public func saveSettings(_ settings: AppSettings, pinnedPackages: [String], customNames: [String: String]) {
+        setConfigValue(key: "DEX_CJK", value: settings.cjkEnabled ? "1" : "0")
+        setConfigValue(key: "DEX_APP_AUDIO", value: settings.muteAudio ? "0" : "1")
+        if let dpi = settings.dpi, dpi > 0 {
+            setConfigValue(key: "DEX_APP_DPI", value: "\(dpi)")
+        }
+        setConfigValue(key: "DEX_APP_KEEP", value: settings.keepAppOnClose ? "1" : "0")
+        saveGuiState(GuiState(
+            pinnedPackages: pinnedPackages,
+            customNames: customNames,
+            settings: settings
+        ))
     }
 
     public func saveCJK(_ enabled: Bool) {

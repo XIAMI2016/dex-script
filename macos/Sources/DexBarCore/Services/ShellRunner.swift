@@ -14,6 +14,7 @@ public struct DexToolPaths: Sendable {
     public let dexScriptPath: String?
     public let configDir: URL
     public let iconCacheDir: URL
+    public let wrapperCacheDir: URL
 
     public static func detect() -> DexToolPaths {
         let env = ProcessInfo.processInfo.environment
@@ -66,6 +67,7 @@ public struct DexToolPaths: Sendable {
         let configDir = env["DEX_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent(".config/dex")
         let iconCacheDir = home.appendingPathComponent(".cache/dex-menubar/icons")
+        let wrapperCacheDir = home.appendingPathComponent(".cache/dex-menubar/wrappers")
 
         return DexToolPaths(
             adbPath: adb,
@@ -73,7 +75,8 @@ public struct DexToolPaths: Sendable {
             scrcpyServerPath: scrcpyServer,
             dexScriptPath: dexScript,
             configDir: configDir,
-            iconCacheDir: iconCacheDir
+            iconCacheDir: iconCacheDir,
+            wrapperCacheDir: wrapperCacheDir
         )
     }
 }

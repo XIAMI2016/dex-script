@@ -26,8 +26,16 @@ public final class DexStore {
     public var statusMessage: String?
     public var metrics: DeviceMetrics?
     public var isTogglingScreen: Bool = false
+    public var isTogglingSleep: Bool = false
+    public var isSystemAwake: Bool = true
+    public var isRefreshingMetrics: Bool = false
+    public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
 
     public let maxPinnedCount = 5
+
+    public var isSystemAsleep: Bool {
+        !isSystemAwake
+    }
 
     private let tools: DexToolPaths
     private let configBridge: ConfigBridge
@@ -39,7 +47,6 @@ public final class DexStore {
     private var fastPollTask: Task<Void, Never>?
     private var lastLoadedSerial: String?
     private var lastCpuSample: CpuSample?
-    private var isSystemAwake: Bool = true
     private var isPopoverVisible = false
 
     public init() {
@@ -56,6 +63,7 @@ public final class DexStore {
         self.pinnedPackages = Array(gui.pinnedPackages.prefix(maxPinnedCount))
         self.customNames = gui.customNames
 
+        refreshCacheStats()
         startPolling()
     }
 
@@ -63,7 +71,6 @@ public final class DexStore {
         let map = Dictionary(uniqueKeysWithValues: apps.map { ($0.packageName, $0) })
         return pinnedPackages.compactMap { pkg in
             if let existing = map[pkg] { return existing }
-            // Keep pinned placeholder visible even before full list finishes loading
             return PhoneApp(
                 packageName: pkg,
                 englishName: "",
@@ -86,13 +93,34 @@ public final class DexStore {
         return base.filter { $0.matches(query: q) }
     }
 
+    /// Background 10s connection poll: only queries local `adb devices -l` (zero phone-side shell calls
+    /// while the connected device serial & transport remain unchanged).
     public func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
+            await self?.refreshDevice(loadAppsIfNeeded: true)
             while !Task.isCancelled {
-                await self?.refreshDevice(loadAppsIfNeeded: true)
                 try? await Task.sleep(nanoseconds: 10_000_000_000)
+                if Task.isCancelled { break }
+                await self?.pollConnectionLightweight()
             }
+        }
+    }
+
+    private func pollConnectionLightweight() async {
+        let connected = await adbService.detectConnectedSerial()
+        guard let (serial, transport) = connected else {
+            if device != nil {
+                device = nil
+                lastLoadedSerial = nil
+                lastCpuSample = nil
+                metrics = nil
+                await displayPowerService.disconnect()
+            }
+            return
+        }
+        if device?.serial != serial || device?.transport != transport {
+            await refreshDevice(loadAppsIfNeeded: true)
         }
     }
 
@@ -101,6 +129,9 @@ public final class DexStore {
         self.device = detected
 
         if let detected {
+            if !isTogglingSleep {
+                isSystemAwake = detected.isSystemAwake
+            }
             if lastLoadedSerial != detected.serial {
                 lastCpuSample = nil
                 metrics = nil
@@ -126,7 +157,6 @@ public final class DexStore {
         self.apps = fetched
         self.lastLoadedSerial = dev.serial
 
-        // Seed default pinned apps once if user has none saved yet
         if pinnedPackages.isEmpty {
             let preferredDefaults = [
                 "com.tencent.mm",
@@ -151,45 +181,72 @@ public final class DexStore {
             }
         }
 
-        // Load any already-cached icons from disk immediately, then kick off background extraction
         await preloadCachedIcons()
         scheduleIconExtraction(for: dev)
     }
 
     public func setPopoverVisible(_ visible: Bool) {
         isPopoverVisible = visible
+        restartFastPollIfNeeded()
+    }
+
+    private func restartFastPollIfNeeded() {
         fastPollTask?.cancel()
         fastPollTask = nil
 
-        guard visible else { return }
+        guard isPopoverVisible else { return }
+        let intervalSec = settings.refreshIntervalSeconds
         fastPollTask = Task { [weak self] in
-            await self?.refreshDevice(loadAppsIfNeeded: true)
-            await self?.syncLiveSnapshot()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
-                if Task.isCancelled { break }
-                await self?.syncLiveSnapshot()
+            guard let self else { return }
+            if self.device == nil {
+                await self.refreshDevice(loadAppsIfNeeded: true)
             }
+            await self.syncLiveSnapshot()
+            // `0` means manual refresh only: fetch once on open, then wait for user click.
+            guard intervalSec > 0 else { return }
+            let safeInterval = max(2, intervalSec)
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(safeInterval) * 1_000_000_000)
+                if Task.isCancelled { break }
+                await self.syncLiveSnapshot()
+            }
+        }
+    }
+
+    public func manualRefreshMetrics() {
+        guard device != nil, !isRefreshingMetrics else { return }
+        isRefreshingMetrics = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isRefreshingMetrics = false }
+            await self.syncLiveSnapshot()
         }
     }
 
     public func syncLiveSnapshot() async {
         guard let dev = device else { return }
+        let includeMetrics = settings.homeLayout.hasVisibleMetrics
+        if !includeMetrics {
+            lastCpuSample = nil
+            metrics = nil
+        }
         let snapshot = await adbService.fetchLiveSnapshot(
             serial: dev.serial,
-            previousCpuSample: lastCpuSample
+            previousCpuSample: lastCpuSample,
+            includeMetrics: includeMetrics
         )
         guard device?.serial == dev.serial else { return }
         lastCpuSample = snapshot.cpuSample
-        isSystemAwake = snapshot.isSystemAwake
-        if !isTogglingScreen && device?.isScreenOn != snapshot.isScreenOn {
+        if !isTogglingSleep {
+            isSystemAwake = snapshot.isSystemAwake
+        }
+        if !isTogglingScreen && !isTogglingSleep && device?.isScreenOn != snapshot.isScreenOn {
             device?.isScreenOn = snapshot.isScreenOn
         }
         if let battery = snapshot.batteryLevel, device?.batteryLevel != battery {
             device?.batteryLevel = battery
         }
-        if snapshot.metrics.hasAnyValue {
-            // Preserve previous CPU reading on the very first /proc/stat sample if unavailable
+        if includeMetrics && snapshot.metrics.hasAnyValue {
             let cpu = snapshot.metrics.cpuPercent ?? metrics?.cpuPercent
             metrics = DeviceMetrics(
                 cpuPercent: cpu,
@@ -201,10 +258,76 @@ public final class DexStore {
         }
     }
 
+    // MARK: - Settings
+
+    public func updateSettings(_ mutate: (inout AppSettings) -> Void) {
+        let oldInterval = settings.refreshIntervalSeconds
+        let oldShowMetrics = settings.homeLayout.hasVisibleMetrics
+        mutate(&settings)
+        configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
+        if isPopoverVisible && (oldInterval != settings.refreshIntervalSeconds || oldShowMetrics != settings.homeLayout.hasVisibleMetrics) {
+            restartFastPollIfNeeded()
+        }
+    }
+
+    public func resetSettings() {
+        settings = AppSettings()
+        configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
+        if isPopoverVisible {
+            restartFastPollIfNeeded()
+        }
+    }
+
     public func setCJK(_ enabled: Bool) {
         guard settings.cjkEnabled != enabled else { return }
-        settings.cjkEnabled = enabled
-        configBridge.saveCJK(enabled)
+        updateSettings { $0.cjkEnabled = enabled }
+    }
+
+    // MARK: - Cache Management
+
+    public func refreshCacheStats() {
+        let iconDir = tools.iconCacheDir
+        let wrapperDir = tools.wrapperCacheDir
+        Task { [weak self] in
+            let stats = await Task.detached(priority: .utility) {
+                AppWrapperBuilder.cacheStats(iconCacheDir: iconDir, wrapperCacheDir: wrapperDir)
+            }.value
+            self?.cacheStats = stats
+        }
+    }
+
+    public func clearCaches() {
+        let iconDir = tools.iconCacheDir
+        let wrapperDir = tools.wrapperCacheDir
+        icons.removeAll()
+        Task { [weak self] in
+            let stats = await Task.detached(priority: .utility) {
+                AppWrapperBuilder.clearCaches(iconCacheDir: iconDir, wrapperCacheDir: wrapperDir)
+                return AppWrapperBuilder.cacheStats(iconCacheDir: iconDir, wrapperCacheDir: wrapperDir)
+            }.value
+            self?.cacheStats = stats
+        }
+    }
+
+    // MARK: - Sleep (System Deep Sleep) & Physical Display Power (Cmd+O)
+
+    public func setSystemAsleep(_ asleep: Bool) {
+        guard let dev = device, !isTogglingSleep else { return }
+        isTogglingSleep = true
+        isSystemAwake = !asleep
+        device?.isScreenOn = !asleep
+
+        Task { [weak self] in
+            guard let self else { return }
+            if asleep {
+                await self.adbService.sleepScreen(serial: dev.serial)
+            } else {
+                await self.adbService.wakeScreen(serial: dev.serial)
+            }
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            self.isTogglingSleep = false
+            await self.syncLiveSnapshot()
+        }
     }
 
     public func toggleScreenPower() {
@@ -215,27 +338,34 @@ public final class DexStore {
     public func setScreenOn(_ on: Bool) {
         guard let dev = device, !isTogglingScreen else { return }
         let previousState = dev.isScreenOn
+        let previousAwake = isSystemAwake
         isTogglingScreen = true
         device?.isScreenOn = on
+        if on && !isSystemAwake {
+            isSystemAwake = true
+        }
 
         Task { [weak self] in
             guard let self else { return }
-            defer { self.isTogglingScreen = false }
             do {
-                if on && !self.isSystemAwake {
+                if on && !previousAwake {
                     await self.adbService.wakeScreen(serial: dev.serial)
-                    self.isSystemAwake = true
                 }
                 try await self.displayPowerService.setDisplayPower(serial: dev.serial, on: on)
             } catch {
                 self.device?.isScreenOn = previousState
+                self.isSystemAwake = previousAwake
+                self.isTogglingScreen = false
                 self.showTransientStatus(error.localizedDescription)
                 return
             }
             try? await Task.sleep(nanoseconds: 400_000_000)
+            self.isTogglingScreen = false
             await self.syncLiveSnapshot()
         }
     }
+
+    // MARK: - App & DeX Launch
 
     public func launchApp(_ app: PhoneApp, landscape: Bool = false, forceRestart: Bool? = nil) {
         guard let dev = device else {
@@ -243,27 +373,41 @@ public final class DexStore {
             return
         }
 
-        // Only wake if Android system itself is asleep; keep physical screen off if user turned it off via Cmd+O / 关屏
         Task { [weak self] in
             guard let self else { return }
             if !self.isSystemAwake {
                 await self.adbService.wakeScreen(serial: dev.serial)
                 self.isSystemAwake = true
+                self.device?.isScreenOn = true
+                try? await Task.sleep(nanoseconds: 300_000_000)
             }
+
+            let iconURL = await self.iconExtractor.cachedIconPath(for: app.packageName)
+            let existingIconURL = FileManager.default.fileExists(atPath: iconURL.path) ? iconURL : nil
+            let serial = dev.serial
+
             do {
-                try self.launcher.launchApp(
+                let launchedNew = try self.launcher.launchApp(
                     device: dev,
                     app: app,
                     settings: self.settings,
                     landscape: landscape,
-                    forceRestart: forceRestart
-                ) { [weak self] pkg in
+                    forceRestart: forceRestart,
+                    iconPngURL: existingIconURL
+                ) { [weak self] pkg, shouldDestroyOnPhone in
                     Task { @MainActor [weak self] in
-                        self?.syncRunningState(exitedPackage: pkg)
+                        guard let self else { return }
+                        self.syncRunningState(exitedPackage: pkg)
+                        if shouldDestroyOnPhone && self.settings.destroyAppOnClose {
+                            await self.adbService.forceStopApp(serial: serial, packageName: pkg)
+                        }
                     }
                 }
-                self.runningPackages.insert(app.packageName)
-                self.runningCount = self.launcher.runningCount()
+                if launchedNew {
+                    self.runningPackages.insert(app.packageName)
+                    self.runningCount = self.launcher.runningCount()
+                    self.refreshCacheStats()
+                }
             } catch {
                 self.showTransientStatus("启动失败：\(error.localizedDescription)")
             }
@@ -275,11 +419,30 @@ public final class DexStore {
             showTransientStatus("未检测到已连接的手机")
             return
         }
-        do {
-            try launcher.launchFullDeX(device: dev, cjkEnabled: settings.cjkEnabled)
-            showTransientStatus("正在启动完整 DeX 桌面...")
-        } catch {
-            showTransientStatus("启动 DeX 失败：\(error.localizedDescription)")
+        Task { [weak self] in
+            guard let self else { return }
+            if !self.isSystemAwake {
+                await self.adbService.wakeScreen(serial: dev.serial)
+                self.isSystemAwake = true
+                self.device?.isScreenOn = true
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            do {
+                let launchedNew = try self.launcher.launchFullDeX(device: dev, settings: self.settings) { [weak self] exitCode, errSummary in
+                    Task { @MainActor [weak self] in
+                        self?.syncRunningState(exitedPackage: ScrcpyLauncher.dexSessionKey)
+                        if exitCode != 0, let errSummary, !errSummary.isEmpty {
+                            self?.showTransientStatus("DeX 启动失败：\(errSummary)")
+                        }
+                    }
+                }
+                if launchedNew {
+                    self.runningCount = self.launcher.runningCount()
+                    self.showTransientStatus("正在启动完整 DeX 桌面...")
+                }
+            } catch {
+                self.showTransientStatus("启动 DeX 失败：\(error.localizedDescription)")
+            }
         }
     }
 
@@ -300,6 +463,8 @@ public final class DexStore {
         stopAllApps()
         await displayPowerService.disconnect()
     }
+
+    // MARK: - Pinning & Icons
 
     public func isPinned(_ packageName: String) -> Bool {
         pinnedPackages.contains(packageName)
@@ -339,7 +504,8 @@ public final class DexStore {
     private func persistGuiState() {
         configBridge.saveGuiState(GuiState(
             pinnedPackages: pinnedPackages,
-            customNames: customNames
+            customNames: customNames,
+            settings: settings
         ))
     }
 
@@ -360,16 +526,15 @@ public final class DexStore {
         let visibleUser = apps.filter { !$0.isSystem }.prefix(15).map(\.packageName)
 
         Task.detached(priority: .utility) { [weak self] in
-            // 1. Always prioritize pinned apps first
             for pkg in pinned {
                 await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
             }
-            // 2. Over USB, also warm cache for the first batch of user apps; on Wi-Fi keep bandwidth free
             if dev.transport == .usb {
                 for pkg in visibleUser where !pinned.contains(pkg) {
                     await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
                 }
             }
+            await self?.refreshCacheStats()
         }
     }
 

@@ -63,7 +63,20 @@ final class DexBarTests: XCTestCase {
 
     func testScrcpyLauncherArgumentBuilder() {
         let app = PhoneApp(packageName: "com.tencent.mm", englishName: "WeChat", customName: "微信")
-        let settings = AppSettings(cjkEnabled: true, muteAudio: false, dpi: 560, restartOnLaunch: true, keepAppOnClose: false)
+        let settings = AppSettings(
+            cjkEnabled: true,
+            muteAudio: false,
+            dpi: 560,
+            restartOnLaunch: true,
+            keepAppOnClose: false,
+            performancePreset: .balanced,
+            maxFps: 45,
+            usbBitrateMbps: 8,
+            wifiBitrateMbps: 5,
+            landscapeResolution: .fhd1080,
+            dexResolution: .fhd1080,
+            stayAwake: false
+        )
 
         let portraitArgs = ScrcpyLauncher.buildAppArguments(
             serial: "R5CX1234567",
@@ -77,24 +90,62 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(portraitArgs.contains("--start-app=+com.tencent.mm"))
         XCTAssertTrue(portraitArgs.contains("--mouse=sdk"))
         XCTAssertTrue(portraitArgs.contains("--display-ime-policy=local"))
-        XCTAssertTrue(portraitArgs.contains("--stay-awake"))
+        XCTAssertTrue(portraitArgs.contains("--max-fps=45"))
+        XCTAssertTrue(portraitArgs.contains("--video-bit-rate=8M"))
+        XCTAssertFalse(portraitArgs.contains("--stay-awake"))
         XCTAssertFalse(portraitArgs.contains("--no-vd-destroy-content"))
         XCTAssertFalse(portraitArgs.contains("--no-audio"))
+
+        var wifiSettings = AppSettings(
+            cjkEnabled: false,
+            muteAudio: true,
+            dpi: 480,
+            restartOnLaunch: false,
+            keepAppOnClose: true,
+            landscapeResolution: .hd720,
+            stayAwake: true
+        )
+        wifiSettings.applyPreset(.powerSaver)
 
         let wifiLandscape = ScrcpyLauncher.buildAppArguments(
             serial: "192.168.1.8:41000",
             app: app,
-            settings: AppSettings(cjkEnabled: false, muteAudio: true, dpi: 560, restartOnLaunch: false, keepAppOnClose: true),
+            settings: wifiSettings,
             landscape: true,
             transport: .wifi
         )
-        XCTAssertTrue(wifiLandscape.contains("--new-display=1920x1080/240"))
+        XCTAssertTrue(wifiLandscape.contains("--new-display=1280x720/200"))
         XCTAssertTrue(wifiLandscape.contains("--start-app=com.tencent.mm"))
         XCTAssertTrue(wifiLandscape.contains("--display-ime-policy=hide"))
-        XCTAssertTrue(wifiLandscape.contains("--video-bit-rate=6M"))
+        XCTAssertTrue(wifiLandscape.contains("--max-fps=30"))
+        XCTAssertTrue(wifiLandscape.contains("--video-bit-rate=3M"))
         XCTAssertTrue(wifiLandscape.contains("--video-buffer=50"))
         XCTAssertTrue(wifiLandscape.contains("--no-audio"))
         XCTAssertTrue(wifiLandscape.contains("--no-vd-destroy-content"))
+        XCTAssertFalse(wifiLandscape.contains("--stay-awake"))
+
+        let dexArgs = ScrcpyLauncher.buildDeXArguments(
+            serial: "R5CX1234567",
+            settings: wifiSettings,
+            transport: .usb
+        )
+        XCTAssertTrue(dexArgs.contains("--new-display=1920x1080/160"))
+        XCTAssertTrue(dexArgs.contains("--max-fps=30"))
+        XCTAssertTrue(dexArgs.contains("--video-bit-rate=4M"))
+        XCTAssertTrue(dexArgs.contains("--stay-awake"))
+
+        let scriptArgs = ScrcpyLauncher.buildDexScriptArguments(
+            dexPath: "/usr/local/bin/dex",
+            settings: wifiSettings,
+            transport: .usb
+        )
+        XCTAssertTrue(scriptArgs.contains("--res"))
+        XCTAssertTrue(scriptArgs.contains("1920x1080"))
+        XCTAssertTrue(scriptArgs.contains("--usb"))
+        XCTAssertTrue(scriptArgs.contains("--display-ime-policy=hide"))
+        XCTAssertTrue(scriptArgs.contains("--max-fps=30"))
+        XCTAssertFalse(scriptArgs.contains("--cjk"))
+        XCTAssertFalse(scriptArgs.contains("--no-cjk"))
     }
 
     func testApkIconExtractorRanking() {
@@ -230,5 +281,38 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(mem?.percent, 60)
 
         XCTAssertEqual(AdbService.parseBatteryTemperature("  level: 85\n  temperature: 342\n"), 34.2)
+        XCTAssertEqual(AdbService.parseLoadAvgCpuPercent(loadavgOutput: "2.00 1.85 1.50 1/412 1234\n", coreCountOutput: "8\n"), 25)
+    }
+
+    func testSettingsPersistenceAndIcnsBuilder() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-settings-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let bridge = ConfigBridge(configDir: tmp)
+        var s = AppSettings()
+        s.applyPreset(.powerSaver)
+        s.homeLayout.showCpu = false
+        s.singleInstance = false
+        s.refreshIntervalSeconds = 10
+        bridge.saveSettings(s, pinnedPackages: ["com.tencent.mm"], customNames: ["com.tencent.mm": "微信"])
+
+        let reloaded = bridge.loadSettings()
+        XCTAssertEqual(reloaded.performancePreset, .powerSaver)
+        XCTAssertEqual(reloaded.maxFps, 30)
+        XCTAssertEqual(reloaded.usbBitrateMbps, 4)
+        XCTAssertFalse(reloaded.homeLayout.showCpu)
+        XCTAssertFalse(reloaded.singleInstance)
+        XCTAssertEqual(reloaded.refreshIntervalSeconds, 10)
+
+        let dummyPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let icns = AppWrapperBuilder.buildICNS(fromPNG: dummyPNG)
+        XCTAssertNotNil(icns)
+        XCTAssertEqual(String(data: icns!.prefix(4), encoding: .ascii), "icns")
+
+        // Real 1x1 PNG so NSImage can decode and composite the Dock phone badge
+        let realPNG = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
+        let badgedIcns = AppWrapperBuilder.buildICNS(fromPNG: realPNG, addPhoneBadge: true)
+        XCTAssertNotNil(badgedIcns)
+        XCTAssertGreaterThan(badgedIcns!.count, realPNG.count + 16)
     }
 }

@@ -1,8 +1,10 @@
+import AppKit
 import DexBarCore
 import SwiftUI
 
 struct HeaderView: View {
     let store: DexStore
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 8) {
@@ -60,6 +62,16 @@ struct HeaderView: View {
                 ) {
                     Task { await store.refreshDevice(loadAppsIfNeeded: true) }
                 }
+            }
+
+            HeaderIconButton(
+                systemName: "gearshape",
+                helpText: "打开设置",
+                tint: .primary
+            ) {
+                store.refreshCacheStats()
+                openWindow(id: "settings")
+                NSApp.activate(ignoringOtherApps: true)
             }
         }
     }

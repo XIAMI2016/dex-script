@@ -12,6 +12,7 @@ public struct PhoneDevice: Equatable, Sendable {
     public var batteryLevel: Int?
     public let oneUIVersion: String?
     public var isScreenOn: Bool
+    public var isSystemAwake: Bool
 
     public init(
         serial: String,
@@ -19,7 +20,8 @@ public struct PhoneDevice: Equatable, Sendable {
         transport: DeviceTransport,
         batteryLevel: Int? = nil,
         oneUIVersion: String? = nil,
-        isScreenOn: Bool = true
+        isScreenOn: Bool = true,
+        isSystemAwake: Bool = true
     ) {
         self.serial = serial
         self.modelName = modelName
@@ -27,5 +29,6 @@ public struct PhoneDevice: Equatable, Sendable {
         self.batteryLevel = batteryLevel
         self.oneUIVersion = oneUIVersion
         self.isScreenOn = isScreenOn
+        self.isSystemAwake = isSystemAwake
     }
 }

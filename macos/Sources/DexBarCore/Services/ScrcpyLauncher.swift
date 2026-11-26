@@ -1,9 +1,13 @@
+import AppKit
 import Foundation
 
 public final class ScrcpyLauncher {
+    public static let dexSessionKey = "__dex_full_session__"
+
     public let tools: DexToolPaths
     private let lock = NSLock()
     private var runningProcesses: [String: [Process]] = [:]
+    private var suppressedForceStopIDs: Set<ObjectIdentifier> = []
 
     public init(tools: DexToolPaths) {
         self.tools = tools
@@ -22,14 +26,15 @@ public final class ScrcpyLauncher {
 
         let newDisplayArg: String
         if landscape {
-            newDisplayArg = "--new-display=1920x1080/240"
+            newDisplayArg = "--new-display=\(settings.landscapeResolution.rawValue)"
         } else if let dpi = settings.dpi, dpi > 0 {
             newDisplayArg = "--new-display=/\(dpi)"
         } else {
             newDisplayArg = "--new-display"
         }
 
-        let bitrate = transport == .wifi ? 6 : 12
+        let bitrate = settings.effectiveBitrateMbps(for: transport)
+        let fps = max(15, settings.maxFps)
         let imePolicy = settings.cjkEnabled ? "local" : "hide"
 
         var args: [String] = [
@@ -49,12 +54,13 @@ public final class ScrcpyLauncher {
             "--shortcut-mod=lsuper",
             "--keep-active",
             "--disable-screensaver",
-            "--max-fps=60",
+            "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrate)M"
         ]
-        if transport == .usb {
+        if settings.stayAwake && transport == .usb {
             args.append("--stay-awake")
-        } else {
+        }
+        if transport == .wifi {
             args.append("--video-buffer=50")
         }
         if settings.muteAudio {
@@ -63,14 +69,113 @@ public final class ScrcpyLauncher {
         return args
     }
 
+    public static func buildDeXArguments(
+        serial: String,
+        settings: AppSettings,
+        transport: DeviceTransport
+    ) -> [String] {
+        let bitrate = settings.effectiveBitrateMbps(for: transport)
+        let fps = max(15, settings.maxFps)
+        var args = [
+            "-s", serial,
+            "--new-display=\(settings.dexResolution.rawValue)",
+            "--flex-display",
+            "--keyboard=uhid",
+            "--mouse=uhid",
+            "--mouse-bind=++++:bhsn",
+            "--display-ime-policy=\(settings.cjkEnabled ? "local" : "hide")",
+            "--window-title=Galaxy DeX",
+            "--shortcut-mod=lsuper",
+            "--keep-active",
+            "--disable-screensaver",
+            "--max-fps=\(fps)",
+            "--video-bit-rate=\(bitrate)M"
+        ]
+        if settings.keepAppOnClose {
+            args.append("--no-vd-destroy-content")
+        }
+        if settings.stayAwake && transport == .usb {
+            args.append("--stay-awake")
+        }
+        if transport == .wifi {
+            args.append("--video-buffer=50")
+        }
+        if settings.muteAudio {
+            args.append("--no-audio")
+        }
+        return args
+    }
+
+    public static func buildDexScriptArguments(
+        dexPath: String,
+        settings: AppSettings,
+        transport: DeviceTransport
+    ) -> [String] {
+        let bitrate = settings.effectiveBitrateMbps(for: transport)
+        let fps = max(15, settings.maxFps)
+        let imePolicy = settings.cjkEnabled ? "local" : "hide"
+        var args = [
+            "bash",
+            dexPath,
+            "code",
+            "--res", settings.dexResolution.sizePart,
+            "--dpi", settings.dexResolution.dpiPart
+        ]
+        if transport == .usb {
+            args.append("--usb")
+        } else {
+            args.append("--wifi")
+        }
+        // Pass CJK IME policy, FPS, bitrate, and audio via `--` so both older and newer `dex` scripts work seamlessly.
+        args += [
+            "--",
+            "--display-ime-policy=\(imePolicy)",
+            "--max-fps=\(fps)",
+            "--video-bit-rate=\(bitrate)M"
+        ]
+        if settings.muteAudio {
+            args.append("--no-audio")
+        }
+        return args
+    }
+
+    /// Activates an existing running window for `packageName` if one exists.
+    /// Returns `true` if a running process was found and activated.
+    @discardableResult
+    public func activateRunningApp(_ packageName: String) -> Bool {
+        lock.lock()
+        let procs = (runningProcesses[packageName] ?? []).filter { $0.isRunning }
+        lock.unlock()
+        guard let target = procs.last else { return false }
+
+        let pid = target.processIdentifier
+        if let app = NSRunningApplication(processIdentifier: pid) {
+            app.unhide()
+            app.activate(options: [.activateAllWindows])
+            return true
+        }
+        return false
+    }
+
+    /// Launches a single app window. Returns `true` if a new process was started, `false` if an existing window was brought to front.
+    /// `onExit` receives `(packageName, shouldDestroyOnPhone)` where `shouldDestroyOnPhone` is `true` only when no instances remain
+    /// and the exit was not caused by an explicit force-restart replacement.
     public func launchApp(
         device: PhoneDevice,
         app: PhoneApp,
         settings: AppSettings,
         landscape: Bool = false,
         forceRestart: Bool? = nil,
-        onExit: @escaping @Sendable (String) -> Void
-    ) throws {
+        iconPngURL: URL? = nil,
+        onExit: @escaping @Sendable (_ packageName: String, _ shouldDestroyOnPhone: Bool) -> Void
+    ) throws -> Bool {
+        if settings.singleInstance && forceRestart != true && activateRunningApp(app.packageName) {
+            return false
+        }
+        if forceRestart == true {
+            stopApp(app.packageName, suppressForceStop: true)
+        }
+
         let args = Self.buildAppArguments(
             serial: device.serial,
             app: app,
@@ -81,12 +186,27 @@ public final class ScrcpyLauncher {
         )
 
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
-        process.arguments = args
-
         var env = ProcessInfo.processInfo.environment
         env["ADB"] = tools.adbPath
-        env.removeValue(forKey: "SCRCPY_SERVER_PATH")
+
+        // Only use the copied `.app` wrapper when `scrcpyServerPath` is known so scrcpy always finds scrcpy-server
+        if settings.dockAppIcon,
+           let serverPath = tools.scrcpyServerPath,
+           let wrapperExec = AppWrapperBuilder.prepareWrapperExecutable(
+               packageName: app.packageName,
+               displayName: app.displayName,
+               iconPngURL: iconPngURL,
+               scrcpyPath: tools.scrcpyPath,
+               wrapperCacheDir: tools.wrapperCacheDir
+           ) {
+            process.executableURL = wrapperExec
+            env["SCRCPY_SERVER_PATH"] = serverPath
+        } else {
+            process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
+            env.removeValue(forKey: "SCRCPY_SERVER_PATH")
+        }
+
+        process.arguments = args
         process.environment = env
 
         let nullOut = FileHandle.nullDevice
@@ -95,50 +215,103 @@ public final class ScrcpyLauncher {
 
         let pkg = app.packageName
         process.terminationHandler = { [weak self] proc in
-            self?.removeProcess(proc, for: pkg)
-            onExit(pkg)
+            let shouldDestroy = self?.removeProcess(proc, for: pkg) ?? false
+            onExit(pkg, shouldDestroy)
         }
 
         try process.run()
         addProcess(process, for: pkg)
+        return true
     }
 
-    public func launchFullDeX(device: PhoneDevice, cjkEnabled: Bool) throws {
-        let process = Process()
-        if let dexPath = tools.dexScriptPath {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            var args = ["bash", dexPath, "code"]
-            if cjkEnabled { args.append("--cjk") }
-            process.arguments = args
-        } else {
-            process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
-            var args = [
-                "-s", device.serial,
-                "--new-display=1600x900/160",
-                "--flex-display",
-                "--no-vd-destroy-content",
-                "--keyboard=uhid",
-                "--mouse=uhid",
-                "--mouse-bind=++++:bhsn",
-                "--display-ime-policy=\(cjkEnabled ? "local" : "hide")",
-                "--window-title=Galaxy DeX",
-                "--shortcut-mod=lsuper",
-                "--keep-active",
-                "--disable-screensaver",
-                "--max-fps=60",
-                "--video-bit-rate=\(device.transport == .wifi ? 8 : 16)M"
-            ]
-            if device.transport == .usb { args.append("--stay-awake") }
-            process.arguments = args
+    @discardableResult
+    public func launchFullDeX(
+        device: PhoneDevice,
+        settings: AppSettings,
+        onExit: (@Sendable (_ exitCode: Int32, _ errorSummary: String?) -> Void)? = nil
+    ) throws -> Bool {
+        if settings.singleInstance && activateRunningApp(Self.dexSessionKey) {
+            return false
         }
 
+        let process = Process()
         var env = ProcessInfo.processInfo.environment
         env["ADB"] = tools.adbPath
+        env["DEX_ADB"] = tools.adbPath
+        env["DEX_SCRCPY"] = tools.scrcpyPath
         env["DEX_NO_TUI"] = "1"
+        let currentPath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        if !currentPath.contains("/opt/homebrew/bin") {
+            env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:\(currentPath)"
+        }
+
+        if let dexPath = tools.dexScriptPath {
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = Self.buildDexScriptArguments(
+                dexPath: dexPath,
+                settings: settings,
+                transport: device.transport
+            )
+        } else {
+            process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
+            process.arguments = Self.buildDeXArguments(
+                serial: device.serial,
+                settings: settings,
+                transport: device.transport
+            )
+            if let serverPath = tools.scrcpyServerPath {
+                env["SCRCPY_SERVER_PATH"] = serverPath
+            }
+        }
+
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
+        let errPipe = Pipe()
+        process.standardError = errPipe
+
+        final class ErrBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var data = Data()
+            func append(_ chunk: Data) {
+                lock.lock()
+                if data.count < 16_384 {
+                    data.append(chunk)
+                }
+                lock.unlock()
+            }
+            func summary() -> String? {
+                lock.lock()
+                defer { lock.unlock() }
+                guard let text = String(data: data, encoding: .utf8) else { return nil }
+                return text
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .last(where: { !$0.isEmpty })
+            }
+        }
+        let errBox = ErrBox()
+        let errHandle = errPipe.fileHandleForReading
+        errHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBox.append(chunk)
+            }
+        }
+
+        let key = Self.dexSessionKey
+        process.terminationHandler = { [weak self] proc in
+            errHandle.readabilityHandler = nil
+            _ = self?.removeProcess(proc, for: key)
+            let code = proc.terminationStatus
+            let summary = code == 0 ? nil : errBox.summary()
+            onExit?(code, summary)
+        }
+
         try process.run()
+        addProcess(process, for: key)
+        return true
     }
 
     public func isRunning(_ packageName: String) -> Bool {
@@ -153,9 +326,14 @@ public final class ScrcpyLauncher {
         return runningProcesses.values.reduce(0) { $0 + $1.count }
     }
 
-    public func stopApp(_ packageName: String) {
+    public func stopApp(_ packageName: String, suppressForceStop: Bool = false) {
         lock.lock()
         let procs = runningProcesses[packageName] ?? []
+        if suppressForceStop {
+            for proc in procs {
+                suppressedForceStopIDs.insert(ObjectIdentifier(proc))
+            }
+        }
         lock.unlock()
         for proc in procs where proc.isRunning {
             proc.terminate()
@@ -177,12 +355,18 @@ public final class ScrcpyLauncher {
         lock.unlock()
     }
 
-    private func removeProcess(_ proc: Process, for pkg: String) {
+    /// Removes `proc` from tracking and returns `true` iff no instances of `pkg` remain and
+    /// this process was not suppressed from triggering `am force-stop`.
+    private func removeProcess(_ proc: Process, for pkg: String) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
+        let id = ObjectIdentifier(proc)
+        let suppressed = suppressedForceStopIDs.remove(id) != nil
         runningProcesses[pkg]?.removeAll { $0 === proc }
-        if runningProcesses[pkg]?.isEmpty == true {
+        let remaining = runningProcesses[pkg]?.count ?? 0
+        if remaining == 0 {
             runningProcesses.removeValue(forKey: pkg)
         }
-        lock.unlock()
+        return !suppressed && remaining == 0
     }
 }

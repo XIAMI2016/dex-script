@@ -12,6 +12,12 @@ struct DexBarApp: App {
             MenuBarIconView(isConnected: store.device != nil)
         }
         .menuBarExtraStyle(.window)
+
+        Window("设置", id: "settings") {
+            SettingsView(store: store)
+        }
+        .windowStyle(.titleBar)
+        .windowResizability(.contentSize)
     }
 }
 
