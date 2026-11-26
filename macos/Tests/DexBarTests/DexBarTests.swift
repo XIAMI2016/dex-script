@@ -29,6 +29,10 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(AdbService.parseIsScreenAwake("  mWakefulness=Awake"))
         XCTAssertFalse(AdbService.parseIsScreenAwake("  mWakefulness=Dozing"))
         XCTAssertFalse(AdbService.parseIsScreenAwake("  mWakefulness=Asleep"))
+        XCTAssertTrue(AdbService.parseIsDeviceLocked(trustOutput: "  deviceLocked=1\n", windowOutput: ""))
+        XCTAssertFalse(AdbService.parseIsDeviceLocked(trustOutput: "  deviceLocked=0\n", windowOutput: ""))
+        XCTAssertTrue(AdbService.parseIsDeviceLocked(trustOutput: "", windowOutput: "  isStatusBarKeyguard=true\n"))
+        XCTAssertFalse(AdbService.parseIsDeviceLocked(trustOutput: "", windowOutput: "  isStatusBarKeyguard=false\n"))
     }
 
     func testMergeAppListsIncludesMissingThirdPartyAppsAndWrappedNames() {
@@ -146,6 +150,18 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(scriptArgs.contains("--max-fps=30"))
         XCTAssertFalse(scriptArgs.contains("--cjk"))
         XCTAssertFalse(scriptArgs.contains("--no-cjk"))
+
+        let mirrorArgs = ScrcpyLauncher.buildMirrorArguments(
+            serial: "R5CX1234567",
+            deviceName: "Galaxy S24+",
+            settings: wifiSettings,
+            transport: .usb
+        )
+        XCTAssertTrue(mirrorArgs.contains("--window-title=Galaxy S24+ (Mirror)"))
+        XCTAssertTrue(mirrorArgs.contains("--max-fps=30"))
+        XCTAssertTrue(mirrorArgs.contains("--video-bit-rate=4M"))
+        XCTAssertTrue(mirrorArgs.contains("--no-audio"))
+        XCTAssertFalse(mirrorArgs.contains("--new-display"))
     }
 
     func testApkIconExtractorRanking() {

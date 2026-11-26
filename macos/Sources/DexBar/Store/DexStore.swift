@@ -45,9 +45,11 @@ public final class DexStore {
     private let iconExtractor: ApkIconExtractor
     private var pollTask: Task<Void, Never>?
     private var fastPollTask: Task<Void, Never>?
+    private var unlockWatchTask: Task<Void, Never>?
     private var lastLoadedSerial: String?
     private var lastCpuSample: CpuSample?
     private var isPopoverVisible = false
+    private var isShuttingDown = false
 
     public init() {
         let tools = DexToolPaths.detect()
@@ -397,7 +399,7 @@ public final class DexStore {
                 ) { [weak self] pkg, shouldDestroyOnPhone in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
-                        self.syncRunningState(exitedPackage: pkg)
+                        self.syncRunningState(exitedPackage: pkg, allowAutoSleep: shouldDestroyOnPhone)
                         if shouldDestroyOnPhone && self.settings.destroyAppOnClose {
                             await self.adbService.forceStopApp(serial: serial, packageName: pkg)
                         }
@@ -407,6 +409,7 @@ public final class DexStore {
                     self.runningPackages.insert(app.packageName)
                     self.runningCount = self.launcher.runningCount()
                     self.refreshCacheStats()
+                    await self.applySingleAppScreenOffPolicy(serial: serial, delayNs: 800_000_000)
                 }
             } catch {
                 self.showTransientStatus("启动失败：\(error.localizedDescription)")
@@ -419,18 +422,26 @@ public final class DexStore {
             showTransientStatus("未检测到已连接的手机")
             return
         }
+        let serial = dev.serial
         Task { [weak self] in
             guard let self else { return }
             if !self.isSystemAwake {
-                await self.adbService.wakeScreen(serial: dev.serial)
+                await self.adbService.wakeScreen(serial: serial)
                 self.isSystemAwake = true
                 self.device?.isScreenOn = true
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
+
+            // If locked, turn physical screen ON so user can unlock first
+            let locked = await self.adbService.isDeviceLocked(serial: serial)
+            if locked {
+                await self.ensurePhysicalScreen(serial: serial, on: true)
+            }
+
             do {
                 let launchedNew = try self.launcher.launchFullDeX(device: dev, settings: self.settings) { [weak self] exitCode, errSummary in
                     Task { @MainActor [weak self] in
-                        self?.syncRunningState(exitedPackage: ScrcpyLauncher.dexSessionKey)
+                        self?.syncRunningState(exitedPackage: ScrcpyLauncher.dexSessionKey, allowAutoSleep: true)
                         if exitCode != 0, let errSummary, !errSummary.isEmpty {
                             self?.showTransientStatus("DeX 启动失败：\(errSummary)")
                         }
@@ -438,7 +449,12 @@ public final class DexStore {
                 }
                 if launchedNew {
                     self.runningCount = self.launcher.runningCount()
-                    self.showTransientStatus("正在启动完整 DeX 桌面...")
+                    if locked {
+                        self.showTransientStatus("请先解锁手机，解锁后将自动关屏")
+                    } else {
+                        self.showTransientStatus("正在启动完整 DeX 桌面...")
+                    }
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 1_000_000_000, announceUnlockHint: false)
                 }
             } catch {
                 self.showTransientStatus("启动 DeX 失败：\(error.localizedDescription)")
@@ -446,20 +462,139 @@ public final class DexStore {
         }
     }
 
+    public func launchMirror() {
+        guard let dev = device else {
+            showTransientStatus("未检测到已连接的手机")
+            return
+        }
+        let serial = dev.serial
+        // Mirror mode always keeps the physical screen ON and awake
+        unlockWatchTask?.cancel()
+        unlockWatchTask = nil
+
+        Task { [weak self] in
+            guard let self else { return }
+            if !self.isSystemAwake {
+                await self.adbService.wakeScreen(serial: serial)
+                self.isSystemAwake = true
+                try? await Task.sleep(nanoseconds: 300_000_000)
+            }
+            await self.ensurePhysicalScreen(serial: serial, on: true)
+
+            do {
+                let launchedNew = try self.launcher.launchMirror(device: dev, settings: self.settings) { [weak self] exitCode, errSummary in
+                    Task { @MainActor [weak self] in
+                        self?.syncRunningState(exitedPackage: ScrcpyLauncher.mirrorSessionKey, allowAutoSleep: true)
+                        if exitCode != 0, let errSummary, !errSummary.isEmpty {
+                            self?.showTransientStatus("Mirror 启动失败：\(errSummary)")
+                        }
+                    }
+                }
+                if launchedNew {
+                    self.runningCount = self.launcher.runningCount()
+                    self.showTransientStatus("正在启动手机镜像...")
+                }
+            } catch {
+                self.showTransientStatus("启动镜像失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func ensurePhysicalScreen(serial: String, on: Bool) async {
+        do {
+            try await displayPowerService.setDisplayPower(serial: serial, on: on)
+            if device?.serial == serial {
+                device?.isScreenOn = on
+            }
+        } catch {
+            // Best-effort power transition; UI state will resync on next snapshot
+        }
+    }
+
+    /// For single-app sessions: keep phone awake (not asleep) and turn OFF the physical screen
+    /// regardless of lock state (unless Mirror mode is active).
+    private func applySingleAppScreenOffPolicy(serial: String, delayNs: UInt64) async {
+        guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else { return }
+        guard launcher.runningCount() > 0 else { return }
+        try? await Task.sleep(nanoseconds: delayNs)
+        guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey),
+              launcher.runningCount() > 0,
+              device?.serial == serial else { return }
+        await ensurePhysicalScreen(serial: serial, on: false)
+    }
+
+    /// For DeX sessions: keep phone awake (not asleep) and turn OFF the physical screen
+    /// once unlocked (unless Mirror mode is active, which always keeps the physical screen ON).
+    private func applyAutoScreenOffPolicy(serial: String, delayNs: UInt64, announceUnlockHint: Bool) async {
+        guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else { return }
+        guard launcher.runningCount() > 0 else { return }
+
+        let locked = await adbService.isDeviceLocked(serial: serial)
+        if !locked {
+            try? await Task.sleep(nanoseconds: delayNs)
+            guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey),
+                  launcher.runningCount() > 0,
+                  device?.serial == serial else { return }
+            await ensurePhysicalScreen(serial: serial, on: false)
+            return
+        }
+
+        // Phone is locked: ensure physical screen stays ON for unlocking, then watch for unlock
+        await ensurePhysicalScreen(serial: serial, on: true)
+        if announceUnlockHint {
+            showTransientStatus("请先解锁手机，解锁后将自动关屏")
+        }
+        startUnlockWatcher(serial: serial)
+    }
+
+    private func startUnlockWatcher(serial: String) {
+        unlockWatchTask?.cancel()
+        unlockWatchTask = Task { [weak self] in
+            guard let self else { return }
+            for _ in 0..<40 { // poll up to ~60s
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if Task.isCancelled { return }
+                guard self.device?.serial == serial,
+                      self.launcher.runningCount() > 0,
+                      !self.launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else {
+                    return
+                }
+                let stillLocked = await self.adbService.isDeviceLocked(serial: serial)
+                if !stillLocked {
+                    guard self.launcher.runningCount() > 0,
+                          !self.launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else {
+                        return
+                    }
+                    await self.ensurePhysicalScreen(serial: serial, on: false)
+                    return
+                }
+            }
+        }
+    }
+
     public func stopApp(_ packageName: String) {
         launcher.stopApp(packageName)
-        syncRunningState(exitedPackage: packageName)
+        syncRunningState(exitedPackage: packageName, allowAutoSleep: false)
     }
 
     public func stopAllApps() {
+        unlockWatchTask?.cancel()
+        unlockWatchTask = nil
         launcher.stopAll()
         runningPackages.removeAll()
         runningCount = 0
+        if let serial = device?.serial, !isShuttingDown {
+            Task { [weak self] in
+                await self?.sleepDeviceAfterAllSessionsClosed(serial: serial)
+            }
+        }
     }
 
     public func shutdown() async {
+        isShuttingDown = true
         pollTask?.cancel()
         fastPollTask?.cancel()
+        unlockWatchTask?.cancel()
         stopAllApps()
         await displayPowerService.disconnect()
     }
@@ -494,11 +629,29 @@ public final class DexStore {
         }
     }
 
-    private func syncRunningState(exitedPackage: String) {
+    private func syncRunningState(exitedPackage: String, allowAutoSleep: Bool = true) {
+        let previousCount = runningCount
         if !launcher.isRunning(exitedPackage) {
             runningPackages.remove(exitedPackage)
         }
         runningCount = launcher.runningCount()
+
+        if allowAutoSleep && !isShuttingDown && previousCount > 0 && runningCount == 0 {
+            unlockWatchTask?.cancel()
+            unlockWatchTask = nil
+            if let serial = device?.serial {
+                Task { [weak self] in
+                    await self?.sleepDeviceAfterAllSessionsClosed(serial: serial)
+                }
+            }
+        }
+    }
+
+    private func sleepDeviceAfterAllSessionsClosed(serial: String) async {
+        guard launcher.runningCount() == 0, device?.serial == serial else { return }
+        isSystemAwake = false
+        device?.isScreenOn = false
+        await adbService.sleepScreen(serial: serial)
     }
 
     private func persistGuiState() {

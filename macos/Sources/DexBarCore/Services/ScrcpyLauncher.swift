@@ -3,6 +3,7 @@ import Foundation
 
 public final class ScrcpyLauncher {
     public static let dexSessionKey = "__dex_full_session__"
+    public static let mirrorSessionKey = "__dex_mirror_session__"
 
     public let tools: DexToolPaths
     private let lock = NSLock()
@@ -94,6 +95,36 @@ public final class ScrcpyLauncher {
         if settings.keepAppOnClose {
             args.append("--no-vd-destroy-content")
         }
+        if settings.stayAwake && transport == .usb {
+            args.append("--stay-awake")
+        }
+        if transport == .wifi {
+            args.append("--video-buffer=50")
+        }
+        if settings.muteAudio {
+            args.append("--no-audio")
+        }
+        return args
+    }
+
+    public static func buildMirrorArguments(
+        serial: String,
+        deviceName: String,
+        settings: AppSettings,
+        transport: DeviceTransport
+    ) -> [String] {
+        let bitrate = settings.effectiveBitrateMbps(for: transport)
+        let fps = max(15, settings.maxFps)
+        var args = [
+            "-s", serial,
+            "--keyboard=uhid",
+            "--window-title=\(deviceName) (Mirror)",
+            "--shortcut-mod=lsuper",
+            "--keep-active",
+            "--disable-screensaver",
+            "--max-fps=\(fps)",
+            "--video-bit-rate=\(bitrate)M"
+        ]
         if settings.stayAwake && transport == .usb {
             args.append("--stay-awake")
         }
@@ -301,6 +332,80 @@ public final class ScrcpyLauncher {
         }
 
         let key = Self.dexSessionKey
+        process.terminationHandler = { [weak self] proc in
+            errHandle.readabilityHandler = nil
+            _ = self?.removeProcess(proc, for: key)
+            let code = proc.terminationStatus
+            let summary = code == 0 ? nil : errBox.summary()
+            onExit?(code, summary)
+        }
+
+        try process.run()
+        addProcess(process, for: key)
+        return true
+    }
+
+    @discardableResult
+    public func launchMirror(
+        device: PhoneDevice,
+        settings: AppSettings,
+        onExit: (@Sendable (_ exitCode: Int32, _ errorSummary: String?) -> Void)? = nil
+    ) throws -> Bool {
+        if settings.singleInstance && activateRunningApp(Self.mirrorSessionKey) {
+            return false
+        }
+
+        let process = Process()
+        var env = ProcessInfo.processInfo.environment
+        env["ADB"] = tools.adbPath
+        if let serverPath = tools.scrcpyServerPath {
+            env["SCRCPY_SERVER_PATH"] = serverPath
+        } else {
+            env.removeValue(forKey: "SCRCPY_SERVER_PATH")
+        }
+
+        process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
+        process.arguments = Self.buildMirrorArguments(
+            serial: device.serial,
+            deviceName: device.modelName,
+            settings: settings,
+            transport: device.transport
+        )
+        process.environment = env
+        process.standardOutput = FileHandle.nullDevice
+        let errPipe = Pipe()
+        process.standardError = errPipe
+
+        final class MirrorErrBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var data = Data()
+            func append(_ chunk: Data) {
+                lock.lock()
+                if data.count < 16_384 { data.append(chunk) }
+                lock.unlock()
+            }
+            func summary() -> String? {
+                lock.lock()
+                defer { lock.unlock() }
+                guard let text = String(data: data, encoding: .utf8) else { return nil }
+                return text
+                    .components(separatedBy: .newlines)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .last(where: { !$0.isEmpty })
+            }
+        }
+        let errBox = MirrorErrBox()
+        let errHandle = errPipe.fileHandleForReading
+        errHandle.readabilityHandler = { handle in
+            let chunk = handle.availableData
+            if chunk.isEmpty {
+                handle.readabilityHandler = nil
+            } else {
+                errBox.append(chunk)
+            }
+        }
+
+        let key = Self.mirrorSessionKey
         process.terminationHandler = { [weak self] proc in
             errHandle.readabilityHandler = nil
             _ = self?.removeProcess(proc, for: key)

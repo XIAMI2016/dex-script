@@ -75,6 +75,22 @@ public final class AdbService {
         _ = await shell(serial: serial, ["am", "force-stop", packageName], timeout: 4)
     }
 
+    /// Checks whether the phone's lockscreen / keyguard is currently locked.
+    public func isDeviceLocked(serial: String) async -> Bool {
+        let script = """
+        echo "---TRUST---"
+        dumpsys trust 2>/dev/null | grep -m1 "deviceLocked="
+        echo "---WIN---"
+        dumpsys window 2>/dev/null | grep -E -m3 "isStatusBarKeyguard=|mDreamingLockscreen="
+        """
+        let raw = await shell(serial: serial, [script], timeout: 4)
+        let sections = Self.parseSections(raw)
+        return Self.parseIsDeviceLocked(
+            trustOutput: sections["TRUST"] ?? "",
+            windowOutput: sections["WIN"] ?? ""
+        )
+    }
+
     /// Fetches physical screen power state, wakefulness, battery level, and optional CPU/RAM/temp metrics
     /// in a single lightweight `adb shell` round-trip. Never invokes heavy `top`.
     public func fetchLiveSnapshot(
@@ -264,6 +280,33 @@ public final class AdbService {
             }
         }
         return true
+    }
+
+    public static func parseIsDeviceLocked(trustOutput: String, windowOutput: String) -> Bool {
+        for line in trustOutput.components(separatedBy: .newlines) {
+            if let range = line.range(of: "deviceLocked=") {
+                let rest = line[range.upperBound...]
+                    .trimmingCharacters(in: .whitespaces)
+                    .lowercased()
+                if rest.hasPrefix("1") || rest.hasPrefix("true") {
+                    return true
+                }
+                if rest.hasPrefix("0") || rest.hasPrefix("false") {
+                    return false
+                }
+            }
+        }
+        var sawKeyguardFalse = false
+        for line in windowOutput.components(separatedBy: .newlines) {
+            let lower = line.lowercased()
+            if lower.contains("isstatusbarkeyguard=true") || lower.contains("mdreaminglockscreen=true") {
+                return true
+            }
+            if lower.contains("isstatusbarkeyguard=false") {
+                sawKeyguardFalse = true
+            }
+        }
+        return sawKeyguardFalse ? false : false
     }
 
     public static func parseBatteryTemperature(_ output: String) -> Double? {

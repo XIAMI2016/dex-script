@@ -46,32 +46,42 @@ struct HeaderView: View {
 
             Spacer(minLength: 4)
 
-            if store.device != nil {
-                HeaderIconButton(
-                    systemName: "display",
-                    helpText: "打开完整 Galaxy DeX 桌面",
-                    tint: .primary
-                ) {
-                    store.launchFullDeX()
-                }
-            } else {
-                HeaderIconButton(
-                    systemName: "arrow.clockwise",
-                    helpText: "重新检测手机连接",
-                    tint: .primary
-                ) {
-                    Task { await store.refreshDevice(loadAppsIfNeeded: true) }
-                }
-            }
+            HStack(spacing: 6) {
+                if store.device != nil {
+                    HeaderIconButton(
+                        systemName: "macbook.and.iphone",
+                        helpText: "镜像手机屏幕（Mirror）",
+                        tint: .primary
+                    ) {
+                        store.launchMirror()
+                    }
 
-            HeaderIconButton(
-                systemName: "gearshape",
-                helpText: "打开设置",
-                tint: .primary
-            ) {
-                store.refreshCacheStats()
-                openWindow(id: "settings")
-                NSApp.activate(ignoringOtherApps: true)
+                    HeaderIconButton(
+                        systemName: "display",
+                        helpText: "打开完整 Galaxy DeX 桌面",
+                        tint: .primary
+                    ) {
+                        store.launchFullDeX()
+                    }
+                } else {
+                    HeaderIconButton(
+                        systemName: "arrow.clockwise",
+                        helpText: "重新检测手机连接",
+                        tint: .primary
+                    ) {
+                        Task { await store.refreshDevice(loadAppsIfNeeded: true) }
+                    }
+                }
+
+                HeaderIconButton(
+                    systemName: "gearshape",
+                    helpText: "打开设置",
+                    tint: .primary
+                ) {
+                    store.refreshCacheStats()
+                    openWindow(id: "settings")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
             }
         }
     }
