@@ -36,7 +36,6 @@ public final class ScrcpyLauncher {
 
         let bitrate = settings.effectiveBitrateMbps(for: transport)
         let fps = max(15, settings.maxFps)
-        let imePolicy = settings.cjkEnabled ? "local" : "hide"
 
         var args: [String] = [
             "-s", serial,
@@ -50,7 +49,7 @@ public final class ScrcpyLauncher {
         args += [
             "--keyboard=uhid",
             "--mouse=sdk",
-            "--display-ime-policy=\(imePolicy)",
+            "--display-ime-policy=local",
             "--window-title=\(app.displayName) (dex app)",
             "--shortcut-mod=lsuper",
             "--keep-active",
@@ -84,7 +83,7 @@ public final class ScrcpyLauncher {
             "--keyboard=uhid",
             "--mouse=uhid",
             "--mouse-bind=++++:bhsn",
-            "--display-ime-policy=\(settings.cjkEnabled ? "local" : "hide")",
+            "--display-ime-policy=local",
             "--window-title=Galaxy DeX",
             "--shortcut-mod=lsuper",
             "--keep-active",
@@ -144,7 +143,6 @@ public final class ScrcpyLauncher {
     ) -> [String] {
         let bitrate = settings.effectiveBitrateMbps(for: transport)
         let fps = max(15, settings.maxFps)
-        let imePolicy = settings.cjkEnabled ? "local" : "hide"
         var args = [
             "bash",
             dexPath,
@@ -157,10 +155,10 @@ public final class ScrcpyLauncher {
         } else {
             args.append("--wifi")
         }
-        // Pass CJK IME policy, FPS, bitrate, and audio via `--` so both older and newer `dex` scripts work seamlessly.
+        // Pass IME policy, FPS, bitrate, and audio via `--` so both older and newer `dex` scripts work seamlessly.
         args += [
             "--",
-            "--display-ime-policy=\(imePolicy)",
+            "--display-ime-policy=local",
             "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrate)M"
         ]
@@ -220,21 +218,29 @@ public final class ScrcpyLauncher {
         var env = ProcessInfo.processInfo.environment
         env["ADB"] = tools.adbPath
 
-        // Only use the copied `.app` wrapper when `scrcpyServerPath` is known so scrcpy always finds scrcpy-server
+        // Only use the copied `.app` wrapper when `scrcpyServerPath` is known so scrcpy always finds scrcpy-server.
+        // Also pass `SCRCPY_ICON_DIR` so SDL3's `SDL_SetWindowIcon` uses our badged app icon instead of overwriting
+        // the Dock icon with scrcpy's default Android robot icon once the window opens.
         if settings.dockAppIcon,
            let serverPath = tools.scrcpyServerPath,
-           let wrapperExec = AppWrapperBuilder.prepareWrapperExecutable(
+           let wrapper = AppWrapperBuilder.prepareWrapper(
                packageName: app.packageName,
                displayName: app.displayName,
                iconPngURL: iconPngURL,
                scrcpyPath: tools.scrcpyPath,
                wrapperCacheDir: tools.wrapperCacheDir
            ) {
-            process.executableURL = wrapperExec
+            process.executableURL = wrapper.executableURL
             env["SCRCPY_SERVER_PATH"] = serverPath
+            if let iconDir = wrapper.iconDirURL {
+                env["SCRCPY_ICON_DIR"] = iconDir.path
+            } else {
+                env.removeValue(forKey: "SCRCPY_ICON_DIR")
+            }
         } else {
             process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
             env.removeValue(forKey: "SCRCPY_SERVER_PATH")
+            env.removeValue(forKey: "SCRCPY_ICON_DIR")
         }
 
         process.arguments = args
@@ -429,6 +435,31 @@ public final class ScrcpyLauncher {
         lock.lock()
         defer { lock.unlock() }
         return runningProcesses.values.reduce(0) { $0 + $1.count }
+    }
+
+    /// Returns `true` if `app` belongs to one of DexBar's mirrored phone windows
+    /// (per-app wrapper bundle, direct `scrcpy` window, Mirror, or `bin/dex` child `scrcpy`).
+    public func isPhoneWindowApp(_ app: NSRunningApplication) -> Bool {
+        if let bundleID = app.bundleIdentifier, bundleID.hasPrefix("com.dexbar.app.") {
+            return true
+        }
+        let pid = app.processIdentifier
+        lock.lock()
+        let matchesTrackedPID = runningProcesses.values.contains { procs in
+            procs.contains { $0.isRunning && $0.processIdentifier == pid }
+        }
+        let hasActiveSessions = !runningProcesses.isEmpty
+        lock.unlock()
+        if matchesTrackedPID {
+            return true
+        }
+        if hasActiveSessions {
+            if app.executableURL?.lastPathComponent.lowercased() == "scrcpy"
+                || app.localizedName?.lowercased() == "scrcpy" {
+                return true
+            }
+        }
+        return false
     }
 
     public func stopApp(_ packageName: String, suppressForceStop: Bool = false) {

@@ -27,7 +27,6 @@ struct SettingsView: View {
         matches("显示 CPU", "性能监控条", "CPU") ||
         matches("显示内存", "性能监控条", "RAM") ||
         matches("显示温度", "性能监控条", "温度") ||
-        matches("显示 CJK 输入法开关", "CJK", "输入法") ||
         matches("显示「息屏」开关", "息屏", "休眠") ||
         matches("显示「关屏」开关", "关屏", "亮屏") ||
         matches("应用区", "常用 App", "宫格")
@@ -52,6 +51,7 @@ struct SettingsView: View {
     private var hasWindowPowerMatches: Bool {
         matches("单实例运行", "单实例", "置顶") ||
         matches("程序坞显示真实应用图标", "程序坞", "Dock", "图标") ||
+        matches("投屏窗口自动切换英文输入法", "输入法", "ABC", "英文") ||
         matches("关闭窗口时销毁应用", "销毁", "后台") ||
         matches("启动时重新加载应用", "重启", "重新加载") ||
         matches("投屏时保持手机常亮", "常亮", "stay-awake")
@@ -184,20 +184,9 @@ struct SettingsView: View {
                 .disabled(!store.settings.homeLayout.showPerformanceStrip)
                 .opacity(store.settings.homeLayout.showPerformanceStrip ? 1.0 : 0.45)
 
-                if matches("显示 CJK 输入法开关", "CJK", "输入法") ||
-                   matches("显示「息屏」开关", "息屏", "休眠") ||
+                if matches("显示「息屏」开关", "息屏", "休眠") ||
                    matches("显示「关屏」开关", "关屏", "亮屏") {
                     SettingsSubheader("底部快捷控制")
-                }
-
-                if matches("显示 CJK 输入法开关", "CJK", "输入法") {
-                    SettingsToggleRow(
-                        title: "显示 CJK 输入法开关",
-                        isOn: Binding(
-                            get: { store.settings.homeLayout.showCjkToggle },
-                            set: { v in store.updateSettings { $0.homeLayout.showCjkToggle = v } }
-                        )
-                    )
                 }
 
                 if matches("显示「息屏」开关", "息屏", "休眠") {
@@ -470,6 +459,16 @@ struct SettingsView: View {
                         isOn: Binding(
                             get: { store.settings.dockAppIcon },
                             set: { v in store.updateSettings { $0.dockAppIcon = v } }
+                        )
+                    )
+                }
+
+                if matches("投屏窗口自动切换英文输入法", "输入法", "ABC", "英文") {
+                    SettingsToggleRow(
+                        title: "投屏窗口自动切换英文输入法",
+                        isOn: Binding(
+                            get: { store.settings.autoSwitchAsciiInput },
+                            set: { v in store.updateSettings { $0.autoSwitchAsciiInput = v } }
                         )
                     )
                 }

@@ -46,6 +46,10 @@ public final class DexStore {
     private var pollTask: Task<Void, Never>?
     private var fastPollTask: Task<Void, Never>?
     private var unlockWatchTask: Task<Void, Never>?
+    private var wakeObserver: NSObjectProtocol?
+    private var appActivateObserver: NSObjectProtocol?
+    private var savedInputSourceID: String?
+    private var isPhoneWindowFocused = false
     private var lastLoadedSerial: String?
     private var lastCpuSample: CpuSample?
     private var isPopoverVisible = false
@@ -66,7 +70,59 @@ public final class DexStore {
         self.customNames = gui.customNames
 
         refreshCacheStats()
+        observeSystemWake()
+        observeWindowFocusForInputSource()
         startPolling()
+    }
+
+    private func observeSystemWake() {
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.pollConnectionLightweight()
+            }
+        }
+    }
+
+    private func observeWindowFocusForInputSource() {
+        appActivateObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            guard let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else {
+                return
+            }
+            Task { @MainActor [weak self] in
+                self?.handleActivatedApplication(app)
+            }
+        }
+    }
+
+    private func handleActivatedApplication(_ app: NSRunningApplication) {
+        let isPhone = launcher.isPhoneWindowApp(app)
+        if isPhone {
+            guard settings.autoSwitchAsciiInput else { return }
+            if !isPhoneWindowFocused {
+                isPhoneWindowFocused = true
+                if savedInputSourceID == nil {
+                    savedInputSourceID = MacInputSourceService.switchToAsciiIfNeeded()
+                }
+            }
+        } else if isPhoneWindowFocused {
+            isPhoneWindowFocused = false
+            restoreSavedInputSourceIfNeeded()
+        }
+    }
+
+    private func restoreSavedInputSourceIfNeeded() {
+        if let saved = savedInputSourceID {
+            savedInputSourceID = nil
+            MacInputSourceService.restoreInputSource(id: saved)
+        }
     }
 
     public var pinnedApps: [PhoneApp] {
@@ -95,14 +151,15 @@ public final class DexStore {
         return base.filter { $0.matches(query: q) }
     }
 
-    /// Background 10s connection poll: only queries local `adb devices -l` (zero phone-side shell calls
-    /// while the connected device serial & transport remain unchanged).
+    /// Background connection poll: only queries local `adb devices -l` (zero phone-side shell calls).
+    /// Polls every 3s while disconnected for quick plug-in detection, and every 10s while connected.
     public func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             await self?.refreshDevice(loadAppsIfNeeded: true)
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                let delayNs: UInt64 = (self?.device == nil) ? 3_000_000_000 : 10_000_000_000
+                try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await self?.pollConnectionLightweight()
             }
@@ -278,11 +335,6 @@ public final class DexStore {
         if isPopoverVisible {
             restartFastPollIfNeeded()
         }
-    }
-
-    public func setCJK(_ enabled: Bool) {
-        guard settings.cjkEnabled != enabled else { return }
-        updateSettings { $0.cjkEnabled = enabled }
     }
 
     // MARK: - Cache Management
@@ -592,6 +644,15 @@ public final class DexStore {
 
     public func shutdown() async {
         isShuttingDown = true
+        if let wakeObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            self.wakeObserver = nil
+        }
+        if let appActivateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
+            self.appActivateObserver = nil
+        }
+        restoreSavedInputSourceIfNeeded()
         pollTask?.cancel()
         fastPollTask?.cancel()
         unlockWatchTask?.cancel()

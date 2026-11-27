@@ -92,9 +92,6 @@ public final class ConfigBridge {
     public func loadSettings() -> AppSettings {
         let cfg = readConfigValues()
         var settings = loadGuiState().settings ?? AppSettings()
-        if let cjkRaw = cfg["DEX_CJK"] {
-            settings.cjkEnabled = (cjkRaw == "1")
-        }
         if let audioRaw = cfg["DEX_APP_AUDIO"] {
             settings.muteAudio = (audioRaw == "0")
         }
@@ -108,7 +105,6 @@ public final class ConfigBridge {
     }
 
     public func saveSettings(_ settings: AppSettings, pinnedPackages: [String], customNames: [String: String]) {
-        setConfigValue(key: "DEX_CJK", value: settings.cjkEnabled ? "1" : "0")
         setConfigValue(key: "DEX_APP_AUDIO", value: settings.muteAudio ? "0" : "1")
         if let dpi = settings.dpi, dpi > 0 {
             setConfigValue(key: "DEX_APP_DPI", value: "\(dpi)")
@@ -119,10 +115,6 @@ public final class ConfigBridge {
             customNames: customNames,
             settings: settings
         ))
-    }
-
-    public func saveCJK(_ enabled: Bool) {
-        setConfigValue(key: "DEX_CJK", value: enabled ? "1" : "0")
     }
 
     public func loadGuiState() -> GuiState {

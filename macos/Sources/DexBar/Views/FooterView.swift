@@ -5,13 +5,6 @@ import SwiftUI
 struct FooterView: View {
     let store: DexStore
 
-    private var cjkBinding: Binding<Bool> {
-        Binding(
-            get: { store.settings.cjkEnabled },
-            set: { store.setCJK($0) }
-        )
-    }
-
     private var sleepBinding: Binding<Bool> {
         Binding(
             get: { store.isSystemAsleep },
@@ -28,20 +21,7 @@ struct FooterView: View {
 
     var body: some View {
         let layout = store.settings.homeLayout
-        HStack(spacing: 8) {
-            if layout.showCjkToggle {
-                HStack(spacing: 4) {
-                    Text("CJK")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Toggle("", isOn: cjkBinding)
-                        .labelsHidden()
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
-                }
-                .help("中文输入法模式（开启后使用手机输入法打字，Mac 保持 ABC）")
-            }
-
+        HStack(spacing: 10) {
             if layout.showSleepToggle {
                 HStack(spacing: 4) {
                     Text("息屏")

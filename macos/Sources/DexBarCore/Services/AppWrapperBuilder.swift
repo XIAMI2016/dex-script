@@ -20,7 +20,17 @@ public struct CacheStats: Equatable, Sendable {
 /// Android app displays its real icon (with a bottom-right phone badge) and name in the Dock and `Cmd+Tab`.
 public enum AppWrapperBuilder {
     /// Bump whenever the rendered Dock icon visual style changes so cached wrappers regenerate automatically.
-    public static let iconBadgeVersion = 2
+    public static let iconBadgeVersion = 3
+
+    public struct PreparedWrapper: Sendable {
+        public let executableURL: URL
+        public let iconDirURL: URL?
+
+        public init(executableURL: URL, iconDirURL: URL?) {
+            self.executableURL = executableURL
+            self.iconDirURL = iconDirURL
+        }
+    }
 
     public static func sanitizedBundleFolderName(for packageName: String) -> String {
         let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "._-"))
@@ -47,7 +57,8 @@ public enum AppWrapperBuilder {
         return out
     }
 
-    private static func renderDockPNG(_ pngData: Data, size: Int, addPhoneBadge: Bool) -> Data? {
+    /// Renders a 256x256 PNG with optional bottom-right phone badge suitable for both `.icns` and `SCRCPY_ICON_DIR/scrcpy.png`.
+    public static func renderDockPNG(_ pngData: Data, size: Int = 256, addPhoneBadge: Bool = true) -> Data? {
         guard let image = NSImage(data: pngData) else { return nil }
         guard let rep = NSBitmapImageRep(
             bitmapDataPlanes: nil,
@@ -174,14 +185,14 @@ public enum AppWrapperBuilder {
         NSBezierPath(roundedRect: barRect, xRadius: barH / 2, yRadius: barH / 2).fill()
     }
 
-    /// Ensures a per-app wrapper `.app` exists and returns the executable URL inside `Contents/MacOS/scrcpy`.
-    public static func prepareWrapperExecutable(
+    /// Ensures a per-app wrapper `.app` exists and returns the executable URL plus optional `SCRCPY_ICON_DIR`.
+    public static func prepareWrapper(
         packageName: String,
         displayName: String,
         iconPngURL: URL?,
         scrcpyPath: String,
         wrapperCacheDir: URL
-    ) -> URL? {
+    ) -> PreparedWrapper? {
         let fm = FileManager.default
         let resolvedScrcpy = URL(fileURLWithPath: scrcpyPath).resolvingSymlinksInPath()
         guard fm.isExecutableFile(atPath: resolvedScrcpy.path) else { return nil }
@@ -194,6 +205,8 @@ public enum AppWrapperBuilder {
         let execURL = macosURL.appendingPathComponent("scrcpy")
         let plistURL = contentsURL.appendingPathComponent("Info.plist")
         let icnsURL = resourcesURL.appendingPathComponent("AppIcon.icns")
+        let scrcpyPngURL = resourcesURL.appendingPathComponent("scrcpy.png")
+        let disconnectedPngURL = resourcesURL.appendingPathComponent("disconnected.png")
 
         do {
             try fm.createDirectory(at: macosURL, withIntermediateDirectories: true)
@@ -208,13 +221,23 @@ public enum AppWrapperBuilder {
             }
 
             let existingBadgeVersion = readBadgeVersion(from: plistURL)
-            var hasIcon = fm.fileExists(atPath: icnsURL.path)
+            var hasIcon = fm.fileExists(atPath: icnsURL.path) && fm.fileExists(atPath: scrcpyPngURL.path)
             if let pngURL = iconPngURL, fm.fileExists(atPath: pngURL.path) {
-                if existingBadgeVersion != iconBadgeVersion || needsIconUpdate(pngURL: pngURL, icnsURL: icnsURL),
-                   let pngData = try? Data(contentsOf: pngURL),
-                   let icnsData = buildICNS(fromPNG: pngData, addPhoneBadge: true) {
-                    try icnsData.write(to: icnsURL, options: .atomic)
-                    hasIcon = true
+                let needsRegen = existingBadgeVersion != iconBadgeVersion
+                    || needsIconUpdate(pngURL: pngURL, icnsURL: icnsURL)
+                    || !fm.fileExists(atPath: scrcpyPngURL.path)
+                if needsRegen, let pngData = try? Data(contentsOf: pngURL) {
+                    if let dockPNG = renderDockPNG(pngData, size: 256, addPhoneBadge: true) {
+                        try dockPNG.write(to: scrcpyPngURL, options: .atomic)
+                        try? dockPNG.write(to: disconnectedPngURL, options: .atomic)
+                        if let icnsData = buildICNS(fromPNG: pngData, addPhoneBadge: true) {
+                            try icnsData.write(to: icnsURL, options: .atomic)
+                            hasIcon = true
+                        }
+                    } else if let icnsData = buildICNS(fromPNG: pngData, addPhoneBadge: true) {
+                        try icnsData.write(to: icnsURL, options: .atomic)
+                        hasIcon = true
+                    }
                 }
             }
 
@@ -240,10 +263,27 @@ public enum AppWrapperBuilder {
             try plistData.write(to: plistURL, options: .atomic)
 
             try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: bundleURL.path)
-            return execURL
+            let iconDir: URL? = fm.fileExists(atPath: scrcpyPngURL.path) ? resourcesURL : nil
+            return PreparedWrapper(executableURL: execURL, iconDirURL: iconDir)
         } catch {
             return nil
         }
+    }
+
+    public static func prepareWrapperExecutable(
+        packageName: String,
+        displayName: String,
+        iconPngURL: URL?,
+        scrcpyPath: String,
+        wrapperCacheDir: URL
+    ) -> URL? {
+        prepareWrapper(
+            packageName: packageName,
+            displayName: displayName,
+            iconPngURL: iconPngURL,
+            scrcpyPath: scrcpyPath,
+            wrapperCacheDir: wrapperCacheDir
+        )?.executableURL
     }
 
     private static func readBadgeVersion(from plistURL: URL) -> Int {

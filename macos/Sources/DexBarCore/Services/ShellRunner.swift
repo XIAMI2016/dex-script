@@ -86,8 +86,20 @@ public enum ShellRunner {
         private let lock = NSLock()
         private var finished = false
         private var timedOut = false
-        var outData = Data()
-        var errData = Data()
+        private var outData = Data()
+        private var errData = Data()
+
+        func appendOut(_ chunk: Data) {
+            lock.lock()
+            outData.append(chunk)
+            lock.unlock()
+        }
+
+        func appendErr(_ chunk: Data) {
+            lock.lock()
+            errData.append(chunk)
+            lock.unlock()
+        }
 
         func markTimeoutIfActive() -> Bool {
             lock.lock()
@@ -97,12 +109,12 @@ public enum ShellRunner {
             return true
         }
 
-        func claimFinish() -> (claimed: Bool, timedOut: Bool) {
+        func claimFinish() -> (claimed: Bool, timedOut: Bool, out: Data, err: Data) {
             lock.lock()
             defer { lock.unlock() }
-            guard !finished else { return (false, timedOut) }
+            guard !finished else { return (false, timedOut, Data(), Data()) }
             finished = true
-            return (true, timedOut)
+            return (true, timedOut, outData, errData)
         }
     }
 
@@ -130,58 +142,76 @@ public enum ShellRunner {
             process.standardOutput = outPipe
             process.standardError = errPipe
 
+            let outHandle = outPipe.fileHandleForReading
+            let errHandle = errPipe.fileHandleForReading
             let state = RunState()
-            let ioGroup = DispatchGroup()
+
+            func finish(exitCode: Int32) {
+                outHandle.readabilityHandler = nil
+                errHandle.readabilityHandler = nil
+                let res = state.claimFinish()
+                guard res.claimed else { return }
+                let stdout = String(data: res.out, encoding: .utf8) ?? ""
+                let stderr = String(data: res.err, encoding: .utf8) ?? ""
+                continuation.resume(returning: ShellResult(
+                    exitCode: exitCode,
+                    stdout: stdout,
+                    stderr: stderr,
+                    timedOut: res.timedOut
+                ))
+            }
+
+            outHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    state.appendOut(chunk)
+                }
+            }
+            errHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    state.appendErr(chunk)
+                }
+            }
 
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             timer.schedule(deadline: .now() + timeout)
             timer.setEventHandler {
-                if state.markTimeoutIfActive() && process.isRunning {
+                guard state.markTimeoutIfActive() else { return }
+                if process.isRunning {
                     process.terminate()
+                    let pid = process.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                        if process.isRunning && pid > 0 {
+                            kill(pid, SIGKILL)
+                        }
+                        finish(exitCode: -1)
+                    }
+                } else {
+                    finish(exitCode: -1)
                 }
             }
             timer.resume()
 
             process.terminationHandler = { proc in
                 timer.cancel()
-                ioGroup.notify(queue: .global(qos: .utility)) {
-                    let claimed = state.claimFinish()
-                    if claimed.claimed {
-                        let stdout = String(data: state.outData, encoding: .utf8) ?? ""
-                        let stderr = String(data: state.errData, encoding: .utf8) ?? ""
-                        continuation.resume(returning: ShellResult(
-                            exitCode: proc.terminationStatus,
-                            stdout: stdout,
-                            stderr: stderr,
-                            timedOut: claimed.timedOut
-                        ))
-                    }
+                // Allow a brief grace period for pipes to flush, then finish even if a forked
+                // child daemon (such as `adb fork-server`) still holds the pipe write FD open.
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.08) {
+                    finish(exitCode: proc.terminationStatus)
                 }
             }
 
             do {
                 try process.run()
-                // Drain stdout and stderr concurrently to prevent 64KB pipe deadlocks
-                ioGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    state.outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    ioGroup.leave()
-                }
-                ioGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    state.errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    ioGroup.leave()
-                }
             } catch {
                 timer.cancel()
-                if state.claimFinish().claimed {
-                    continuation.resume(returning: ShellResult(
-                        exitCode: -1,
-                        stdout: "",
-                        stderr: error.localizedDescription,
-                        timedOut: false
-                    ))
-                }
+                state.appendErr(Data(error.localizedDescription.utf8))
+                finish(exitCode: -1)
             }
         }
     }
@@ -201,45 +231,64 @@ public enum ShellRunner {
             process.standardOutput = outPipe
             process.standardError = errPipe
 
+            let outHandle = outPipe.fileHandleForReading
+            let errHandle = errPipe.fileHandleForReading
             let state = RunState()
-            let ioGroup = DispatchGroup()
+
+            func finish(exitCode: Int32) {
+                outHandle.readabilityHandler = nil
+                errHandle.readabilityHandler = nil
+                let res = state.claimFinish()
+                guard res.claimed else { return }
+                continuation.resume(returning: exitCode == 0 && !res.out.isEmpty ? res.out : nil)
+            }
+
+            outHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                } else {
+                    state.appendOut(chunk)
+                }
+            }
+            errHandle.readabilityHandler = { handle in
+                let chunk = handle.availableData
+                if chunk.isEmpty {
+                    handle.readabilityHandler = nil
+                }
+            }
 
             let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
             timer.schedule(deadline: .now() + timeout)
             timer.setEventHandler {
-                if state.markTimeoutIfActive() && process.isRunning {
+                guard state.markTimeoutIfActive() else { return }
+                if process.isRunning {
                     process.terminate()
+                    let pid = process.processIdentifier
+                    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.3) {
+                        if process.isRunning && pid > 0 {
+                            kill(pid, SIGKILL)
+                        }
+                        finish(exitCode: -1)
+                    }
+                } else {
+                    finish(exitCode: -1)
                 }
             }
             timer.resume()
 
             process.terminationHandler = { proc in
                 timer.cancel()
-                ioGroup.notify(queue: .global(qos: .utility)) {
-                    if state.claimFinish().claimed {
-                        continuation.resume(returning: proc.terminationStatus == 0 && !state.outData.isEmpty ? state.outData : nil)
-                    }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.08) {
+                    finish(exitCode: proc.terminationStatus)
                 }
             }
 
             do {
                 try process.run()
-                // Drain stdout and stderr concurrently to prevent 64KB pipe deadlocks
-                ioGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    state.outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                    ioGroup.leave()
-                }
-                ioGroup.enter()
-                DispatchQueue.global(qos: .utility).async {
-                    _ = errPipe.fileHandleForReading.readDataToEndOfFile()
-                    ioGroup.leave()
-                }
             } catch {
                 timer.cancel()
-                if state.claimFinish().claimed {
-                    continuation.resume(returning: nil)
-                }
+                finish(exitCode: -1)
             }
         }
     }

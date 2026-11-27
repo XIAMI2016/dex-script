@@ -68,7 +68,6 @@ final class DexBarTests: XCTestCase {
     func testScrcpyLauncherArgumentBuilder() {
         let app = PhoneApp(packageName: "com.tencent.mm", englishName: "WeChat", customName: "微信")
         let settings = AppSettings(
-            cjkEnabled: true,
             muteAudio: false,
             dpi: 560,
             restartOnLaunch: true,
@@ -101,7 +100,6 @@ final class DexBarTests: XCTestCase {
         XCTAssertFalse(portraitArgs.contains("--no-audio"))
 
         var wifiSettings = AppSettings(
-            cjkEnabled: false,
             muteAudio: true,
             dpi: 480,
             restartOnLaunch: false,
@@ -120,7 +118,7 @@ final class DexBarTests: XCTestCase {
         )
         XCTAssertTrue(wifiLandscape.contains("--new-display=1280x720/200"))
         XCTAssertTrue(wifiLandscape.contains("--start-app=com.tencent.mm"))
-        XCTAssertTrue(wifiLandscape.contains("--display-ime-policy=hide"))
+        XCTAssertTrue(wifiLandscape.contains("--display-ime-policy=local"))
         XCTAssertTrue(wifiLandscape.contains("--max-fps=30"))
         XCTAssertTrue(wifiLandscape.contains("--video-bit-rate=3M"))
         XCTAssertTrue(wifiLandscape.contains("--video-buffer=50"))
@@ -134,6 +132,7 @@ final class DexBarTests: XCTestCase {
             transport: .usb
         )
         XCTAssertTrue(dexArgs.contains("--new-display=1920x1080/160"))
+        XCTAssertTrue(dexArgs.contains("--display-ime-policy=local"))
         XCTAssertTrue(dexArgs.contains("--max-fps=30"))
         XCTAssertTrue(dexArgs.contains("--video-bit-rate=4M"))
         XCTAssertTrue(dexArgs.contains("--stay-awake"))
@@ -146,7 +145,7 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(scriptArgs.contains("--res"))
         XCTAssertTrue(scriptArgs.contains("1920x1080"))
         XCTAssertTrue(scriptArgs.contains("--usb"))
-        XCTAssertTrue(scriptArgs.contains("--display-ime-policy=hide"))
+        XCTAssertTrue(scriptArgs.contains("--display-ime-policy=local"))
         XCTAssertTrue(scriptArgs.contains("--max-fps=30"))
         XCTAssertFalse(scriptArgs.contains("--cjk"))
         XCTAssertFalse(scriptArgs.contains("--no-cjk"))
@@ -189,11 +188,12 @@ final class DexBarTests: XCTestCase {
 
         let bridge = ConfigBridge(configDir: tmp)
         bridge.setConfigValue(key: "DEX_APP_DPI", value: "560")
-        bridge.saveCJK(false)
+        bridge.setConfigValue(key: "DEX_APP_AUDIO", value: "0")
 
         let settings = bridge.loadSettings()
         XCTAssertEqual(settings.dpi, 560)
-        XCTAssertFalse(settings.cjkEnabled)
+        XCTAssertTrue(settings.muteAudio)
+        XCTAssertTrue(settings.autoSwitchAsciiInput)
 
         bridge.saveGuiState(GuiState(pinnedPackages: ["com.tencent.mm"], customNames: ["com.tencent.mm": "微信"]))
         let loadedGui = bridge.loadGuiState()
@@ -330,5 +330,26 @@ final class DexBarTests: XCTestCase {
         let badgedIcns = AppWrapperBuilder.buildICNS(fromPNG: realPNG, addPhoneBadge: true)
         XCTAssertNotNil(badgedIcns)
         XCTAssertGreaterThan(badgedIcns!.count, realPNG.count + 16)
+    }
+
+    func testShellRunnerDoesNotHangWhenDaemonInheritsPipe() async {
+        let start = Date()
+        let res = await ShellRunner.run(
+            executable: "/bin/sh",
+            arguments: ["-c", "echo ready; (sleep 3) &"],
+            timeout: 5
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        XCTAssertEqual(res.exitCode, 0)
+        XCTAssertFalse(res.timedOut)
+        XCTAssertTrue(res.stdout.contains("ready"))
+        XCTAssertLessThan(elapsed, 1.5)
+    }
+
+    func testMacInputSourceAsciiLayoutDetection() {
+        XCTAssertTrue(MacInputSourceService.isAsciiLayoutID("com.apple.keylayout.ABC"))
+        XCTAssertTrue(MacInputSourceService.isAsciiLayoutID("com.apple.keylayout.US"))
+        XCTAssertFalse(MacInputSourceService.isAsciiLayoutID("com.apple.inputmethod.SCIM.ITABC"))
+        XCTAssertFalse(MacInputSourceService.isAsciiLayoutID("com.sogou.inputmethod.sogou.pinyin"))
     }
 }

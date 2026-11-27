@@ -81,7 +81,6 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
     public var showCpu: Bool
     public var showMemory: Bool
     public var showTemperature: Bool
-    public var showCjkToggle: Bool
     public var showSleepToggle: Bool
     public var showScreenPowerButton: Bool
     public var showPinnedApps: Bool
@@ -91,7 +90,6 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showCpu: Bool = true,
         showMemory: Bool = true,
         showTemperature: Bool = true,
-        showCjkToggle: Bool = true,
         showSleepToggle: Bool = true,
         showScreenPowerButton: Bool = true,
         showPinnedApps: Bool = true
@@ -100,7 +98,6 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         self.showCpu = showCpu
         self.showMemory = showMemory
         self.showTemperature = showTemperature
-        self.showCjkToggle = showCjkToggle
         self.showSleepToggle = showSleepToggle
         self.showScreenPowerButton = showScreenPowerButton
         self.showPinnedApps = showPinnedApps
@@ -116,7 +113,6 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showCpu = try c.decodeIfPresent(Bool.self, forKey: .showCpu) ?? true
         showMemory = try c.decodeIfPresent(Bool.self, forKey: .showMemory) ?? true
         showTemperature = try c.decodeIfPresent(Bool.self, forKey: .showTemperature) ?? true
-        showCjkToggle = try c.decodeIfPresent(Bool.self, forKey: .showCjkToggle) ?? true
         showSleepToggle = try c.decodeIfPresent(Bool.self, forKey: .showSleepToggle) ?? true
         showScreenPowerButton = try c.decodeIfPresent(Bool.self, forKey: .showScreenPowerButton) ?? true
         showPinnedApps = try c.decodeIfPresent(Bool.self, forKey: .showPinnedApps) ?? true
@@ -124,7 +120,6 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
 }
 
 public struct AppSettings: Codable, Equatable, Sendable {
-    public var cjkEnabled: Bool
     public var muteAudio: Bool
     public var dpi: Int?
     public var restartOnLaunch: Bool
@@ -139,6 +134,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var singleInstance: Bool
     public var dockAppIcon: Bool
+    public var autoSwitchAsciiInput: Bool
     public var stayAwake: Bool
     public var refreshIntervalSeconds: Int
     public var homeLayout: HomeLayoutSettings
@@ -149,7 +145,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public init(
-        cjkEnabled: Bool = true,
         muteAudio: Bool = false,
         dpi: Int? = 560,
         restartOnLaunch: Bool = true,
@@ -162,11 +157,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dexResolution: DexResolution = .fhd1080,
         singleInstance: Bool = true,
         dockAppIcon: Bool = true,
+        autoSwitchAsciiInput: Bool = true,
         stayAwake: Bool = false,
         refreshIntervalSeconds: Int = 5,
         homeLayout: HomeLayoutSettings = HomeLayoutSettings()
     ) {
-        self.cjkEnabled = cjkEnabled
         self.muteAudio = muteAudio
         self.dpi = dpi
         self.restartOnLaunch = restartOnLaunch
@@ -179,6 +174,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.dexResolution = dexResolution
         self.singleInstance = singleInstance
         self.dockAppIcon = dockAppIcon
+        self.autoSwitchAsciiInput = autoSwitchAsciiInput
         self.stayAwake = stayAwake
         self.refreshIntervalSeconds = refreshIntervalSeconds
         self.homeLayout = homeLayout
@@ -206,7 +202,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        cjkEnabled = try c.decodeIfPresent(Bool.self, forKey: .cjkEnabled) ?? true
         muteAudio = try c.decodeIfPresent(Bool.self, forKey: .muteAudio) ?? false
         dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 560
         restartOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .restartOnLaunch) ?? true
@@ -219,6 +214,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dexResolution = try c.decodeIfPresent(DexResolution.self, forKey: .dexResolution) ?? .fhd1080
         singleInstance = try c.decodeIfPresent(Bool.self, forKey: .singleInstance) ?? true
         dockAppIcon = try c.decodeIfPresent(Bool.self, forKey: .dockAppIcon) ?? true
+        autoSwitchAsciiInput = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchAsciiInput) ?? true
         stayAwake = try c.decodeIfPresent(Bool.self, forKey: .stayAwake) ?? false
         refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 5
         homeLayout = try c.decodeIfPresent(HomeLayoutSettings.self, forKey: .homeLayout) ?? HomeLayoutSettings()
