@@ -71,10 +71,7 @@ struct FooterView: View {
             }
 
             Button {
-                Task {
-                    await store.shutdown()
-                    NSApplication.shared.terminate(nil)
-                }
+                NSApplication.shared.terminate(nil)
             } label: {
                 Image(systemName: "rectangle.portrait.and.arrow.right")
                     .font(.system(size: 12))

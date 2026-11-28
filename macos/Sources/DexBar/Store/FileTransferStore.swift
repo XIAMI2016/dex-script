@@ -631,6 +631,36 @@ public final class FileTransferStore {
         }
     }
 
+    public func cancelAllAndCleanupForTermination() async {
+        let runningDownloadURLs: [URL] = tasks.compactMap { task in
+            guard case .running = task.status,
+                  task.direction == .download,
+                  !task.isDirectory else {
+                return nil
+            }
+            return task.localURL
+        }
+        cancelPendingThumbnails()
+        cancelAllActiveTasks()
+
+        if let activeTask = currentTransferTask {
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask {
+                    _ = try? await activeTask.value
+                }
+                group.addTask {
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                }
+                await group.next()
+                group.cancelAll()
+            }
+        }
+
+        for url in runningDownloadURLs {
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
     private func cancelAllActiveTasks() {
         currentTransferTask?.cancel()
         for idx in tasks.indices where tasks[idx].status.isActive {
@@ -717,6 +747,7 @@ public final class FileTransferStore {
             }
             if isTaskCancelled(id: item.id) {
                 updateTask(id: item.id, status: .cancelled)
+                cleanupIncompleteDownload(item)
             } else {
                 updateTask(id: item.id, status: .completed)
                 if item.direction == .upload {
@@ -729,11 +760,14 @@ public final class FileTransferStore {
             }
         } catch is CancellationError {
             updateTask(id: item.id, status: .cancelled)
+            cleanupIncompleteDownload(item)
         } catch let err as AdbFileError where err == .cancelled {
             updateTask(id: item.id, status: .cancelled)
+            cleanupIncompleteDownload(item)
         } catch {
             if isTaskCancelled(id: item.id) {
                 updateTask(id: item.id, status: .cancelled)
+                cleanupIncompleteDownload(item)
             } else {
                 updateTask(id: item.id, status: .failed(error.localizedDescription))
             }
@@ -741,6 +775,11 @@ public final class FileTransferStore {
 
         currentTransferTask = nil
         currentTransferID = nil
+    }
+
+    private func cleanupIncompleteDownload(_ item: FileTransferTask) {
+        guard item.direction == .download, !item.isDirectory else { return }
+        try? FileManager.default.removeItem(at: item.localURL)
     }
 
     private func isTaskCancelled(id: UUID) -> Bool {

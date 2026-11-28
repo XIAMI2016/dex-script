@@ -662,6 +662,7 @@ public final class DexStore {
         fastPollTask?.cancel()
         unlockWatchTask?.cancel()
         stopAllApps()
+        await fileTransferStore.cancelAllAndCleanupForTermination()
         await displayPowerService.disconnect()
     }
 
