@@ -1,3 +1,4 @@
+import CoreGraphics
 import DexBarCore
 import Foundation
 import XCTest
@@ -351,6 +352,16 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(MacInputSourceService.isAsciiLayoutID("com.apple.keylayout.US"))
         XCTAssertFalse(MacInputSourceService.isAsciiLayoutID("com.apple.inputmethod.SCIM.ITABC"))
         XCTAssertFalse(MacInputSourceService.isAsciiLayoutID("com.sogou.inputmethod.sogou.pinyin"))
+    }
+
+    func testOnScreenWindowPIDMatching() {
+        let windows: [[String: Any]] = [
+            [kCGWindowOwnerPID as String: Int32(101), kCGWindowLayer as String: 25],
+            [kCGWindowOwnerPID as String: Int32(202), kCGWindowLayer as String: 0]
+        ]
+        XCTAssertFalse(ScrcpyLauncher.hasOnScreenWindow(pid: 101, inWindowList: windows))
+        XCTAssertTrue(ScrcpyLauncher.hasOnScreenWindow(pid: 202, inWindowList: windows))
+        XCTAssertFalse(ScrcpyLauncher.hasOnScreenWindow(pid: 999, inWindowList: windows))
     }
 
     func testAdbFileServiceShellQuoteAndNormalizePath() {

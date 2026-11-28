@@ -1,4 +1,5 @@
 import AppKit
+import CoreGraphics
 import Foundation
 
 public final class ScrcpyLauncher {
@@ -168,6 +169,88 @@ public final class ScrcpyLauncher {
         return args
     }
 
+    /// Pure helper for unit tests: checks whether `windowList` contains a normal-layer on-screen window owned by `pid`.
+    public static func hasOnScreenWindow(pid: Int32, inWindowList windowList: [[String: Any]]) -> Bool {
+        for info in windowList {
+            guard let ownerPID = info[kCGWindowOwnerPID as String] as? Int32,
+                  ownerPID == pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            if layer == 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func currentOnScreenWindowList() -> [[String: Any]] {
+        (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
+    }
+
+    private static func currentScrcpyPIDs() -> Set<Int32> {
+        let apps = NSWorkspace.shared.runningApplications
+        var result: Set<Int32> = []
+        for app in apps {
+            if app.executableURL?.lastPathComponent.lowercased() == "scrcpy"
+                || app.localizedName?.lowercased() == "scrcpy" {
+                result.insert(app.processIdentifier)
+            }
+        }
+        return result
+    }
+
+    private static func activateApplication(_ app: NSRunningApplication) {
+        let work = {
+            if let currentApp = NSApp {
+                currentApp.yieldActivation(to: app)
+            }
+            app.unhide()
+            app.activate(options: [.activateAllWindows])
+        }
+        if Thread.isMainThread {
+            work()
+        } else {
+            DispatchQueue.main.async(execute: work)
+        }
+    }
+
+    private static func bringProcessToFrontWhenReady(_ process: Process) {
+        let pid = process.processIdentifier
+        guard pid > 0 else { return }
+        Task.detached(priority: .userInitiated) {
+            for _ in 0..<35 { // up to ~5.25s
+                if !process.isRunning { return }
+                let windows = Self.currentOnScreenWindowList()
+                if Self.hasOnScreenWindow(pid: pid, inWindowList: windows),
+                   let app = NSRunningApplication(processIdentifier: pid) {
+                    Self.activateApplication(app)
+                    return
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+            if process.isRunning, let app = NSRunningApplication(processIdentifier: pid) {
+                Self.activateApplication(app)
+            }
+        }
+    }
+
+    private static func bringNewScrcpyWindowToFront(process: Process, existingPIDs: Set<Int32>) {
+        Task.detached(priority: .userInitiated) {
+            for _ in 0..<45 { // up to ~6.75s (dex script may negotiate overlay/server first)
+                if !process.isRunning { return }
+                let windows = Self.currentOnScreenWindowList()
+                let newPIDs = Self.currentScrcpyPIDs().subtracting(existingPIDs)
+                for pid in newPIDs {
+                    if Self.hasOnScreenWindow(pid: pid, inWindowList: windows),
+                       let app = NSRunningApplication(processIdentifier: pid) {
+                        Self.activateApplication(app)
+                        return
+                    }
+                }
+                try? await Task.sleep(nanoseconds: 150_000_000)
+            }
+        }
+    }
+
     /// Activates an existing running window for `packageName` if one exists.
     /// Returns `true` if a running process was found and activated.
     @discardableResult
@@ -179,8 +262,7 @@ public final class ScrcpyLauncher {
 
         let pid = target.processIdentifier
         if let app = NSRunningApplication(processIdentifier: pid) {
-            app.unhide()
-            app.activate(options: [.activateAllWindows])
+            Self.activateApplication(app)
             return true
         }
         return false
@@ -258,6 +340,7 @@ public final class ScrcpyLauncher {
 
         try process.run()
         addProcess(process, for: pkg)
+        Self.bringProcessToFrontWhenReady(process)
         return true
     }
 
@@ -346,8 +429,14 @@ public final class ScrcpyLauncher {
             onExit?(code, summary)
         }
 
+        let existingScrcpyPIDs = (tools.dexScriptPath != nil) ? Self.currentScrcpyPIDs() : []
         try process.run()
         addProcess(process, for: key)
+        if tools.dexScriptPath != nil {
+            Self.bringNewScrcpyWindowToFront(process: process, existingPIDs: existingScrcpyPIDs)
+        } else {
+            Self.bringProcessToFrontWhenReady(process)
+        }
         return true
     }
 
@@ -422,6 +511,7 @@ public final class ScrcpyLauncher {
 
         try process.run()
         addProcess(process, for: key)
+        Self.bringProcessToFrontWhenReady(process)
         return true
     }
 
