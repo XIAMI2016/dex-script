@@ -1,0 +1,119 @@
+# DexBar (macOS) 代码架构与 CodeMap
+
+> 适用目录：`macos/`  
+> 技术栈：Swift 5.9+ · SwiftUI (`MenuBarExtra` + 独立 `Window`) · `@Observable` · Swift Package Manager (`macOS 14+`)
+
+---
+
+## 1. 整体架构分层
+
+`macos/` 采用两层 SwiftPM Target 分离设计，便于核心逻辑独立单测：
+
+```mermaid
+flowchart TD
+    subgraph App["DexBar (Executable / SwiftUI UI)"]
+        AppEntry["DexBarApp.swift\nMenuBarExtra 入口 + 设置/文件传输独立窗口"]
+        Popover["PopoverRootView.swift\n主弹窗布局 (356x536，顶部可配置性能监控条 + 手动刷新)"]
+        Header["HeaderView.swift\n设备名 / USB-WiFi / 电量 / 文件传输 / Mirror / DeX / 设置入口"]
+        Search["SearchBarView.swift\n搜索框"]
+        Pinned["PinnedAppsView.swift\n常用 App 5 宫格（可隐藏）"]
+        List["AppListView.swift\n全部/用户应用列表"]
+        Footer["FooterView.swift\nCJK / 息屏 / 关屏原生 Switch + 运行状态 + 退出"]
+        Settings["SettingsView.swift\n独立双栏设置窗口（带搜索过滤）"]
+        FileTransfer["FileTransferView.swift\n独立文件传输窗口（快捷目录 + 双向拖拽 + 实时队列）"]
+        Store["DexStore.swift\n@MainActor @Observable 状态中心"]
+        FStore["FileTransferStore.swift\n@MainActor @Observable 文件浏览与传输队列"]
+    end
+
+    subgraph Core["DexBarCore (Library / 无 UI 依赖)"]
+        Models["Models/\nPhoneDevice · PhoneApp · AppSettings · DeviceMetrics · PhoneFileItem"]
+        Adb["AdbService.swift\n轻量连接探测 / 单次合并采样（loadavg 兜底）/ sleep / force-stop"]
+        AdbFile["AdbFileService.swift\nADB 目录列举 / push / pull / 媒体扫描 / 文件管理"]
+        Power["ScrcpyDisplayPowerService.swift\n纯控制 scrcpy-server 通道 (Cmd+O / Cmd+Shift+O)"]
+        Launcher["ScrcpyLauncher.swift + AppWrapperBuilder.swift\n单实例唤起 / Dock 真实图标+手机角标 / 省电预设 / DeX 脚本透传"]
+        Config["ConfigBridge.swift\n~/.config/dex/config 与 gui.json 双向持久化"]
+        Icons["ApkIconExtractor.swift + AndroidBinaryResourceParser.swift\nAPK 图标拉取、解析与本地缓存"]
+        Shell["ShellRunner.swift\n异步子进程封装、PTY 流式传输与 DexToolPaths 路径探测"]
+    end
+
+    AppEntry --> Popover & Settings & FileTransfer
+    Popover --> Header & Search & Pinned & List & Footer
+    Header & Search & Pinned & List & Footer & Settings --> Store
+    FileTransfer --> Store & FStore
+    Store --> FStore
+    Store --> Adb & Power & Launcher & Config & Icons
+    FStore --> AdbFile
+    Adb & AdbFile & Power & Launcher & Icons --> Shell
+    Adb & AdbFile & Power & Launcher & Config --> Models
+```
+
+---
+
+## 2. 目录与文件 CodeMap
+
+### 根目录脚本与配置
+| 文件 | 职责 |
+| --- | --- |
+| `macos/Package.swift` | SwiftPM 包定义，声明 `DexBarCore`、`DexBar`、`DexBarTests` 三个 target |
+| `macos/build-app.sh` | 编译 Release 二进制、封装 `macos/build/DexBar.app`，支持 `--install` 复制到 `~/Applications` |
+| `macos/generate-icon.swift` | 生成 `Resources/AppIcon.icns` |
+
+### `Sources/DexBar/`（UI 与状态管理）
+| 文件 | 职责 |
+| --- | --- |
+| `DexBarApp.swift` | `@main` 入口，创建 `MenuBarExtra(.window)`、菜单栏连接状态小绿点图标以及独立 `Window("设置", id: "settings")` 与 `Window("文件传输", id: "file-transfer")` |
+| `Store/DexStore.swift` | 全局唯一状态源（`@MainActor @Observable`）：10s 本地 `adb devices -l` 零手机开销连接探测、弹窗可见时按配置间隔（手动/2/5/10/20/30s）采样、息屏与物理关屏双态控制、单实例唤起与关闭窗口 `am force-stop` 生命周期管理、缓存统计与清理，并持有并同步 `FileTransferStore` |
+| `Store/FileTransferStore.swift` | 文件传输独立状态源（`@MainActor @Observable`）：目录浏览与前进/后退栈、搜索与排序、串行传输队列调度（上传/下载/取消/重试）、拖出导出临时拉取与设备断连清理 |
+| `Views/PopoverRootView.swift` | 弹窗根视图（上下等宽 `356 × 536`），顶部内置可配置性能监控条（含手动刷新按钮），负责 `onAppear/onDisappear` 触发 `store.setPopoverVisible(...)` |
+| `Views/HeaderView.swift` | 顶部栏：手机型号、USB/Wi-Fi 徽章、电量、文件传输 / Mirror / 完整 DeX / 重新检测按钮、打开独立设置窗口齿轮按钮 |
+| `Views/FileTransferView.swift` | 独立文件传输窗口：左侧常用快捷目录与存储容量条、顶部面包屑与操作栏、Mac ↔ 手机双向拖拽、右键文件管理与底部可折叠实时传输队列 |
+| `Views/SearchBarView.swift` | 应用搜索输入框，回车启动首个匹配应用 |
+| `Views/PinnedAppsView.swift` | 最多 5 个常用 App 快捷网格，支持右键竖屏/横屏/强制重启/停止/取消钉选（可在设置中隐藏） |
+| `Views/AppListView.swift` | 支持「用户 / 全部」筛选的应用列表，悬停提供横屏启动与钉选按钮 |
+| `Views/AppIconView.swift` | 应用图标渲染与首字母占位图 |
+| `Views/FooterView.swift` | 底部单行控制栏：CJK、息屏（系统真休眠）、关屏（物理灭屏）三枚原生 Switch，以及运行中数量菜单与退出按钮（各项均可由设置控制显示） |
+| `Views/SettingsView.swift` | 独立双栏设置窗口（带搜索过滤、自动隐藏空卡片、动态兼容非预设下拉值）：主页布局、监测与维护、画质与性能、窗口与电源行为 |
+
+### `Sources/DexBarCore/`（核心服务与模型）
+| 文件 | 职责 |
+| --- | --- |
+| `Models/PhoneDevice.swift` | `DeviceTransport`（USB/Wi-Fi）与 `PhoneDevice`（序列号、型号、电量、One UI 版本、`isScreenOn`、`isSystemAwake`） |
+| `Models/PhoneApp.swift` | `PhoneApp` 数据模型及中英文/包名模糊匹配 |
+| `Models/AppSettings.swift` | `PerformancePreset`（省电/均衡/流畅/自定义）、`LandscapeResolution`、`DexResolution`、`HomeLayoutSettings`、`AppSettings` 与 `GuiState` |
+| `Models/DeviceMetrics.swift` | `CpuSample`、`DeviceMetrics`（CPU/RAM/温度）、`DevicePollSnapshot` |
+| `Models/PhoneFileItem.swift` | `PhoneFileItem`、`PhoneShortcutFolder`、`PhoneStorageInfo`、`TransferDirection`、`TransferStatus`、`FileTransferTask` |
+| `Services/ShellRunner.swift` | `DexToolPaths`（探测 `adb`、`scrcpy`、`scrcpy-server`、`dex` 路径及图标/包装缓存目录）、带超时和防管道死锁的异步 `ShellRunner.run`，以及支持 `openpty` 与 Swift `Task` 取消的 `ShellRunner.runStreaming` |
+| `Services/AdbService.swift` | 轻量本机连接探测（`detectConnectedSerial`）、单次合并设备属性探测（`detectDevice`）、单次合并性能/电源采样（`fetchLiveSnapshot`，无重型 `top` 回退，首帧与受限机型使用 `/proc/loadavg` 兜底）、`sleepScreen` / `wakeScreen` / `forceStopApp` 及全部纯静态解析函数 |
+| `Services/AdbFileService.swift` | ADB 文件操作封装：`ls -la` 目录解析、`df -k` 存储查询、快捷目录探测、`push`/`pull` 实时进度解析、媒体库扫描通知与 `mkdir`/`mv`/`rm`/`install` |
+| `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话，通过 `adb forward` + TCP Socket 发送 `TYPE_SET_DISPLAY_POWER`（`[0x0A, 0x00/0x01]`），实现等同 `Cmd+O` / `Cmd+Shift+O` 的物理屏幕开关 |
+| `Services/ScrcpyLauncher.swift` | 构造并启动单应用虚拟屏或完整 DeX 进程：支持性能预设/自定义 FPS 与码率、单实例置顶唤起、强制重启竞态保护（`suppressedForceStopIDs`）、`bin/dex` 兼容参数透传与 `stderr` 错误透出 |
+| `Services/AppWrapperBuilder.swift` | 动态生成每个 App 对应的轻量 `.app` 包装包及 `.icns` 图标（右下角自动合成圆角手机角标，`iconBadgeVersion = 2`），使程序坞（Dock）与 `Cmd+Tab` 显示真实应用图标与名称，同时提供缓存统计与清理 |
+| `Services/ConfigBridge.swift` | 读写 `~/.config/dex/config` 与 `~/.config/dex/gui.json`（完整设置持久化与 CLI 配置同步），内置常见国内 App 中文映射表 |
+| `Services/ApkIconExtractor.swift` | 从手机拉取 APK 并提取高分辨率启动图标缓存至 `~/.cache/dex-menubar/icons` |
+| `Services/AndroidBinaryResourceParser.swift` | 解析 Android 二进制 XML / `resources.arsc` 定位自适应图标路径 |
+
+### `Tests/DexBarTests/`
+| 文件 | 职责 |
+| --- | --- |
+| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、APK 图标排序、配置与设置持久化、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/状态解析与性能指标解析（含 `loadavg` 兜底，共 11 项测试） |
+
+---
+
+## 3. 关键运行机制速查
+
+1. **息屏（系统真休眠）vs 关屏（物理灭屏 `Cmd+O`）**
+   - **息屏 Switch**：执行 `KEYCODE_SLEEP` / `KEYCODE_WAKEUP`，让手机进入 Android 深度休眠（Doze），适合暂停使用时彻底降温省电。
+   - **关屏 Switch**：通过 `ScrcpyDisplayPowerService` 向纯控制 `scrcpy-server`（`/data/local/tmp/scrcpy-server-dexbar.jar`）发送 `[0x0A, 0x00]` / `[0x0A, 0x01]`，仅关闭物理显示面板，保持系统唤醒与投屏不断开。
+   - 两者均先释放 toggling 锁再执行 `syncLiveSnapshot()` 校验，确保手动刷新模式下状态同步准确。
+
+2. **低开销性能监测与发热控制**
+   - **后台零手机壳开销**：10 秒后台轮询仅调用本机 `adb devices -l`（`detectConnectedSerial`）；设备序列号与传输方式未变时，不向手机发起任何 `adb shell`。
+   - **按需采样**：仅在 Popover 可见期间按设置频率（`手动` / `2s` / `5s` / `10s` / `20s` / `30s`）执行单次合并 `adb shell`；关闭「性能监控条」时跳过 CPU/RAM/温度采集并清空旧基线；移除重型 `top -b -n 1` 回退，首帧与 `/proc/stat` 受限机型改用轻量 `/proc/loadavg`。
+   - **默认省电档位**：默认采用「均衡（45fps · USB 8M / Wi-Fi 5M）」且默认关闭 `--stay-awake`。
+
+3. **单实例唤起、退出销毁与程序坞真实图标**
+   - 当 `scrcpyServerPath` 可用且开启「程序坞显示真实应用图标」时，`AppWrapperBuilder` 在 `~/.cache/dex-menubar/wrappers/<pkg>.app` 生成轻量包装包与带右下角手机角标的 `.icns` 图标，Dock 与 `Cmd+Tab` 均显示真实应用图标和名称。
+   - 重复点击已运行应用直接激活置顶原窗口；关闭最后一个窗口（且非强制重启替换）时自动执行 `adb shell am force-stop <pkg>` 清理手机端后台进程；默认开启 `restartOnLaunch`（`--start-app=+<pkg>`）保证微信等单任务应用稳定拉起。
+
+4. **完整 DeX 桌面兼容启动**
+   - 优先调用本机 `dex` 脚本并显式注入 `DEX_ADB`、`DEX_SCRCPY` 与 Homebrew `PATH`，通过 `--` 透传 `--display-ime-policy`、`--max-fps`、`--video-bit-rate`、`--no-audio`，兼容新旧版本 `dex` 脚本，并在非零退出时透出 `stderr` 报错。

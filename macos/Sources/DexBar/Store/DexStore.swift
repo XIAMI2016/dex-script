@@ -32,6 +32,7 @@ public final class DexStore {
     public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
 
     public let maxPinnedCount = 5
+    public let fileTransferStore: FileTransferStore
 
     public var isSystemAsleep: Bool {
         !isSystemAwake
@@ -63,6 +64,7 @@ public final class DexStore {
         self.displayPowerService = ScrcpyDisplayPowerService(tools: tools)
         self.launcher = ScrcpyLauncher(tools: tools)
         self.iconExtractor = ApkIconExtractor(tools: tools)
+        self.fileTransferStore = FileTransferStore(tools: tools, configBridge: configBridge)
         self.settings = configBridge.loadSettings()
 
         let gui = configBridge.loadGuiState()
@@ -174,6 +176,7 @@ public final class DexStore {
                 lastLoadedSerial = nil
                 lastCpuSample = nil
                 metrics = nil
+                fileTransferStore.syncDevice(nil)
                 await displayPowerService.disconnect()
             }
             return
@@ -186,6 +189,7 @@ public final class DexStore {
     public func refreshDevice(loadAppsIfNeeded: Bool = false) async {
         let detected = await adbService.detectDevice()
         self.device = detected
+        fileTransferStore.syncDevice(detected)
 
         if let detected {
             if !isTogglingSleep {
@@ -354,6 +358,7 @@ public final class DexStore {
         let iconDir = tools.iconCacheDir
         let wrapperDir = tools.wrapperCacheDir
         icons.removeAll()
+        fileTransferStore.clearThumbnailCache()
         Task { [weak self] in
             let stats = await Task.detached(priority: .utility) {
                 AppWrapperBuilder.clearCaches(iconCacheDir: iconDir, wrapperCacheDir: wrapperDir)

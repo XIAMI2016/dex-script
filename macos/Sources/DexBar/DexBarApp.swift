@@ -18,6 +18,12 @@ struct DexBarApp: App {
         }
         .windowStyle(.titleBar)
         .windowResizability(.contentSize)
+
+        Window("文件传输", id: "file-transfer") {
+            FileTransferView(store: store, fileStore: store.fileTransferStore)
+        }
+        .windowStyle(.titleBar)
+        .defaultSize(width: 840, height: 560)
     }
 }
 

@@ -352,4 +352,124 @@ final class DexBarTests: XCTestCase {
         XCTAssertFalse(MacInputSourceService.isAsciiLayoutID("com.apple.inputmethod.SCIM.ITABC"))
         XCTAssertFalse(MacInputSourceService.isAsciiLayoutID("com.sogou.inputmethod.sogou.pinyin"))
     }
+
+    func testAdbFileServiceShellQuoteAndNormalizePath() {
+        XCTAssertEqual(AdbFileService.shellQuote("hello world"), "'hello world'")
+        XCTAssertEqual(AdbFileService.shellQuote("it's a $test"), "'it'\\''s a $test'")
+        XCTAssertEqual(AdbFileService.shellQuote("/sdcard/文档 (1)/照片.jpg"), "'/sdcard/文档 (1)/照片.jpg'")
+
+        XCTAssertEqual(AdbFileService.normalizeRemotePath(""), "/sdcard")
+        XCTAssertEqual(AdbFileService.normalizeRemotePath("sdcard//Download/"), "/sdcard/Download")
+        XCTAssertEqual(AdbFileService.normalizeRemotePath("/"), "/")
+        XCTAssertEqual(AdbFileService.directoryListingTarget("/sdcard"), "/sdcard/")
+        XCTAssertEqual(AdbFileService.directoryListingTarget("/"), "/")
+        XCTAssertEqual(AdbFileService.joinRemotePath("/sdcard/Download/", "/测试 文件.pdf"), "/sdcard/Download/测试 文件.pdf")
+        XCTAssertEqual(AdbFileService.parentRemotePath(of: "/sdcard/Download/a.txt"), "/sdcard/Download")
+        XCTAssertEqual(AdbFileService.parentRemotePath(of: "/sdcard"), "/")
+    }
+
+    func testParseDirectoryListing() {
+        let output = """
+        total 24
+        drwxrwx--- 2 u0_a123 media_rw 4096 2026-11-20 14:30:12.000000000 +0800 .
+        drwxrwx--- 8 u0_a123 media_rw 4096 2026-11-20 14:30:12.000000000 +0800 ..
+        -rw-rw---- 1 u0_a123 media_rw 1024 2026-11-21 09:15:00.000000000 +0800 .hidden_note
+        drwxrwx--- 2 u0_a123 media_rw 4096 2026-11-21 09:15:00.000000000 +0800 我的文档
+        -rw-rw---- 1 u0_a123 media_rw 2048576 2026-11-22 18:05:30.123456789 +0800 vacation photo.jpg
+        lrwxrwxrwx 1 root root 19 2026-11-22 10:00 latest -> /sdcard/Download/v2.apk
+        -rw-r--r-- 1 u0_a123 media_rw 512 Nov 23 12:40 readme.txt
+        """
+
+        let visible = AdbFileService.parseDirectoryListing(output, basePath: "/sdcard/Download", showHidden: false)
+        XCTAssertEqual(visible.map(\.name), ["我的文档", "latest", "readme.txt", "vacation photo.jpg"])
+        XCTAssertTrue(visible[0].isDirectory)
+        XCTAssertEqual(visible[0].path, "/sdcard/Download/我的文档")
+        XCTAssertTrue(visible[1].isSymlink)
+        XCTAssertFalse(visible[1].isDirectory)
+        XCTAssertEqual(visible[3].sizeBytes, 2_048_576)
+        XCTAssertNotNil(visible[3].modifiedDate)
+
+        let withHidden = AdbFileService.parseDirectoryListing(output, basePath: "/sdcard/Download", showHidden: true)
+        XCTAssertTrue(withHidden.contains(where: { $0.name == ".hidden_note" }))
+    }
+
+    func testParseAdbProgress() {
+        XCTAssertEqual(AdbFileService.parseAdbProgress("[  0%] /sdcard/Download/a.bin"), 0.0)
+        XCTAssertEqual(AdbFileService.parseAdbProgress("[ 45%] /sdcard/Download/a.bin"), 0.45)
+        XCTAssertEqual(AdbFileService.parseAdbProgress("[ 12%] ...\r[ 78%] ...\r[100%] /sdcard/Download/a.bin"), 1.0)
+        XCTAssertNil(AdbFileService.parseAdbProgress("1 file pushed, 0 skipped."))
+    }
+
+    func testParseStorageInfo() {
+        let dfOutput = """
+        Filesystem       1K-blocks     Used Available Use% Mounted on
+        /dev/fuse        235610112 98123456 137486656  42% /storage/emulated
+        """
+        let info = AdbFileService.parseStorageInfo(dfOutput)
+        XCTAssertNotNil(info)
+        XCTAssertEqual(info?.totalBytes, 235_610_112 * 1024)
+        XCTAssertEqual(info?.usedBytes, 98_123_456 * 1024)
+        XCTAssertEqual(info?.availableBytes, 137_486_656 * 1024)
+        XCTAssertEqual(info?.usageRatio ?? 0, Double(98_123_456) / Double(235_610_112), accuracy: 0.0001)
+    }
+
+    func testPhoneFileItemHelpers() {
+        let jpg = PhoneFileItem(name: "IMG_001.JPG", path: "/sdcard/DCIM/IMG_001.JPG", isDirectory: false, sizeBytes: 1536)
+        XCTAssertTrue(jpg.isMediaFile)
+        XCTAssertTrue(jpg.isImageFile)
+        XCTAssertFalse(jpg.isApk)
+        XCTAssertFalse(jpg.formattedSize.isEmpty)
+
+        let mp4 = PhoneFileItem(name: "clip.mp4", path: "/sdcard/DCIM/clip.mp4", isDirectory: false, sizeBytes: 4096)
+        XCTAssertTrue(mp4.isMediaFile)
+        XCTAssertFalse(mp4.isImageFile)
+
+        let apk = PhoneFileItem(name: "app-release.apk", path: "/sdcard/Download/app-release.apk", isDirectory: false, sizeBytes: 42_000_000)
+        XCTAssertTrue(apk.isApk)
+        XCTAssertFalse(apk.isMediaFile)
+        XCTAssertFalse(apk.isImageFile)
+
+        let dir = PhoneFileItem(name: "DCIM", path: "/sdcard/DCIM", isDirectory: true)
+        XCTAssertFalse(dir.isMediaFile)
+        XCTAssertFalse(dir.isImageFile)
+        XCTAssertFalse(dir.isApk)
+        XCTAssertEqual(dir.formattedSize, "--")
+
+        XCTAssertEqual(PhoneShortcutFolder.standardFolders.map(\.title), ["下载", "相册", "内部存储"])
+    }
+
+    func testCustomFileShortcutsPersistenceAndThumbnailService() throws {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-shortcuts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let bridge = ConfigBridge(configDir: tmp)
+        let custom = [
+            PhoneShortcutFolder(title: "项目资料", path: "/sdcard/Work", systemImage: "folder", isCustom: true)
+        ]
+        bridge.saveCustomFileShortcuts(custom)
+        let loaded = bridge.loadCustomFileShortcuts()
+        XCTAssertEqual(loaded, custom)
+        XCTAssertTrue(loaded.first?.isCustom == true)
+
+        let item = PhoneFileItem(
+            name: "sample.png",
+            path: "/sdcard/DCIM/sample.png",
+            isDirectory: false,
+            sizeBytes: 100,
+            modifiedDate: Date(timeIntervalSince1970: 1_700_000_000)
+        )
+        let k1 = PhoneThumbnailService.cacheKey(serial: "ABC", item: item)
+        let k2 = PhoneThumbnailService.cacheKey(serial: "ABC", item: item)
+        XCTAssertEqual(k1, k2)
+        XCTAssertEqual(k1.count, 64)
+
+        let pngData = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")!
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let imgURL = tmp.appendingPathComponent("sample.png")
+        try pngData.write(to: imgURL)
+
+        let jpegThumb = PhoneThumbnailService.makeThumbnailJPEGData(from: imgURL, maxPixelSize: 80)
+        XCTAssertNotNil(jpegThumb)
+        XCTAssertEqual(jpegThumb?.prefix(2), Data([0xFF, 0xD8]))
+    }
 }

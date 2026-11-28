@@ -4,6 +4,7 @@ public final class ConfigBridge {
     public let configDir: URL
     public var configFile: URL { configDir.appendingPathComponent("config") }
     public var guiFile: URL { configDir.appendingPathComponent("gui.json") }
+    public var customShortcutsFile: URL { configDir.appendingPathComponent("file-shortcuts.json") }
 
     public static let builtInChineseNames: [String: String] = [
         "com.tencent.mm": "微信",
@@ -132,6 +133,24 @@ public final class ConfigBridge {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(state) {
             try? data.write(to: guiFile, options: .atomic)
+        }
+    }
+
+    public func loadCustomFileShortcuts() -> [PhoneShortcutFolder] {
+        guard let data = try? Data(contentsOf: customShortcutsFile),
+              let shortcuts = try? JSONDecoder().decode([PhoneShortcutFolder].self, from: data) else {
+            return []
+        }
+        return shortcuts
+    }
+
+    public func saveCustomFileShortcuts(_ shortcuts: [PhoneShortcutFolder]) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(shortcuts) {
+            try? data.write(to: customShortcutsFile, options: .atomic)
         }
     }
 }

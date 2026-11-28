@@ -49,6 +49,15 @@ struct HeaderView: View {
             HStack(spacing: 6) {
                 if store.device != nil {
                     HeaderIconButton(
+                        systemName: "folder",
+                        helpText: "文件传输（手机 ↔ Mac）",
+                        tint: .primary
+                    ) {
+                        openWindow(id: "file-transfer")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+
+                    HeaderIconButton(
                         systemName: "macbook.and.iphone",
                         helpText: "镜像手机屏幕（Mirror）",
                         tint: .primary
