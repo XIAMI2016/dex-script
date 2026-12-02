@@ -29,7 +29,8 @@ flowchart TD
         Models["Models/\nPhoneDevice · PhoneApp · AppSettings · DeviceMetrics · PhoneFileItem"]
         Adb["AdbService.swift\n轻量连接探测 / 单次合并采样（loadavg 兜底）/ sleep / force-stop"]
         AdbFile["AdbFileService.swift\nADB 目录列举 / push / pull / 媒体扫描 / 文件管理"]
-        Power["ScrcpyDisplayPowerService.swift\n纯控制 scrcpy-server 通道 (Cmd+O / Cmd+Shift+O)"]
+        Power["ScrcpyDisplayPowerService.swift\n纯控制 scrcpy-server 通道 (Cmd+O / 剪贴板报文复用)"]
+        Clipboard["ClipboardSyncService.swift\nMac ↔ 手机纯文本剪贴板实时同步与防回环"]
         Launcher["ScrcpyLauncher.swift + AppWrapperBuilder.swift\n单实例唤起 / Dock 真实图标+手机角标 / 省电预设 / DeX 脚本透传"]
         Config["ConfigBridge.swift\n~/.config/dex/config 与 gui.json 双向持久化"]
         Icons["ApkIconExtractor.swift + AndroidBinaryResourceParser.swift\nAPK 图标拉取、解析与本地缓存"]
@@ -41,7 +42,8 @@ flowchart TD
     Header & Search & Pinned & List & Footer & Settings --> Store
     FileTransfer --> Store & FStore
     Store --> FStore
-    Store --> Adb & Power & Launcher & Config & Icons
+    Store --> Adb & Power & Clipboard & Launcher & Config & Icons
+    Clipboard --> Power
     FStore --> AdbFile
     Adb & AdbFile & Power & Launcher & Icons --> Shell
     Adb & AdbFile & Power & Launcher & Config --> Models
@@ -85,7 +87,8 @@ flowchart TD
 | `Services/ShellRunner.swift` | `DexToolPaths`（探测 `adb`、`scrcpy`、`scrcpy-server`、`dex` 路径及图标/包装缓存目录）、带超时和防管道死锁的异步 `ShellRunner.run`，以及支持 `openpty` 与 Swift `Task` 取消的 `ShellRunner.runStreaming` |
 | `Services/AdbService.swift` | 轻量本机连接探测（`detectConnectedSerial`）、单次合并设备属性探测（`detectDevice`）、单次合并性能/电源采样（`fetchLiveSnapshot`，无重型 `top` 回退，首帧与受限机型使用 `/proc/loadavg` 兜底）、`sleepScreen` / `wakeScreen` / `forceStopApp` 及全部纯静态解析函数 |
 | `Services/AdbFileService.swift` | ADB 文件操作封装：`ls -la` 目录解析、`df -k` 存储查询、快捷目录探测、`push`/`pull` 实时进度解析、媒体库扫描通知与 `mkdir`/`mv`/`rm`/`install` |
-| `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话，通过 `adb forward` + TCP Socket 发送 `TYPE_SET_DISPLAY_POWER`（`[0x0A, 0x00/0x01]`），实现等同 `Cmd+O` / `Cmd+Shift+O` 的物理屏幕开关 |
+| `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话，通过 `adb forward` + TCP Socket 复用发送 `TYPE_SET_DISPLAY_POWER`（`0x0A`）与 `TYPE_SET_CLIPBOARD`（`0x09`），并以非阻塞 `DispatchSourceRead` 流式解析手机端推送的 `DeviceMessage`（`TYPE_CLIPBOARD`） |
+| `Services/ClipboardSyncService.swift` | `@MainActor` 跨端纯文本剪贴板同步服务：监听 `NSPasteboard.changeCount` 变化、过滤密码管理器与 Finder 文件复制等敏感类型、维护双向防回环状态机（`ClipboardEchoGuard`）、休眠期间暂缓推送与断线自愈重连 |
 | `Services/ScrcpyLauncher.swift` | 构造并启动单应用虚拟屏或完整 DeX 进程：支持性能预设/自定义 FPS 与码率、单实例置顶唤起、强制重启竞态保护（`suppressedForceStopIDs`）、`bin/dex` 兼容参数透传与 `stderr` 错误透出 |
 | `Services/AppWrapperBuilder.swift` | 动态生成每个 App 对应的轻量 `.app` 包装包及 `.icns` 图标（右下角自动合成圆角手机角标，`iconBadgeVersion = 2`），使程序坞（Dock）与 `Cmd+Tab` 显示真实应用图标与名称，同时提供缓存统计与清理 |
 | `Services/ConfigBridge.swift` | 读写 `~/.config/dex/config` 与 `~/.config/dex/gui.json`（完整设置持久化与 CLI 配置同步），内置常见国内 App 中文映射表 |

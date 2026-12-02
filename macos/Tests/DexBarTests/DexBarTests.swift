@@ -483,4 +483,127 @@ final class DexBarTests: XCTestCase {
         XCTAssertNotNil(jpegThumb)
         XCTAssertEqual(jpegThumb?.prefix(2), Data([0xFF, 0xD8]))
     }
+
+    func testSetClipboardPacketAndUTF8Truncation() {
+        let packet = ScrcpyDisplayPowerService.buildSetClipboardPacket(
+            text: "验证码123",
+            sequence: 0x0102030405060708,
+            paste: false
+        )
+        let expectedUTF8 = Array("验证码123".utf8) // 3 * 3 + 3 = 12 bytes
+        XCTAssertEqual(packet.count, 14 + expectedUTF8.count)
+        XCTAssertEqual(packet[0], 0x09)
+        XCTAssertEqual(Array(packet[1...8]), [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08])
+        XCTAssertEqual(packet[9], 0x00)
+        XCTAssertEqual(Array(packet[10...13]), [0x00, 0x00, 0x00, UInt8(expectedUTF8.count)])
+        XCTAssertEqual(Array(packet[14...]), expectedUTF8)
+
+        // Multi-byte UTF-8 boundary check: "你好🚀" is 3 + 3 + 4 = 10 bytes.
+        // Truncating at 8 bytes must keep "你好" (6 bytes) without splitting the 4-byte emoji.
+        let truncated = ScrcpyDisplayPowerService.truncateUTF8("你好🚀", maxBytes: 8)
+        XCTAssertEqual(String(data: truncated, encoding: .utf8), "你好")
+    }
+
+    func testDecodeDeviceMessagesStreamingAndFragmentation() throws {
+        let textBytes = Array("Hello 跨端剪贴板 🎉".utf8)
+        var fullStream = Data()
+
+        // Frame 1: TYPE_CLIPBOARD (0x00)
+        fullStream.append(0x00)
+        var lenBE = UInt32(textBytes.count).bigEndian
+        withUnsafeBytes(of: &lenBE) { fullStream.append(contentsOf: $0) }
+        fullStream.append(contentsOf: textBytes)
+
+        // Frame 2: TYPE_ACK_CLIPBOARD (0x01)
+        fullStream.append(0x01)
+        var seqBE = UInt64(42).bigEndian
+        withUnsafeBytes(of: &seqBE) { fullStream.append(contentsOf: $0) }
+
+        // Frame 3: TYPE_UHID_OUTPUT (0x02)
+        fullStream.append(contentsOf: [0x02, 0x00, 0x07, 0x00, 0x02, 0xAA, 0xBB])
+
+        // Feed first 7 bytes (partial Frame 1)
+        var buffer = Data(fullStream.prefix(7))
+        let firstPass = try ScrcpyDisplayPowerService.decodeDeviceMessages(from: &buffer)
+        XCTAssertTrue(firstPass.isEmpty)
+        XCTAssertEqual(buffer.count, 7)
+
+        // Feed remaining bytes + 2 trailing bytes of a next partial clipboard frame
+        buffer.append(fullStream.dropFirst(7))
+        buffer.append(contentsOf: [0x00, 0x00])
+
+        let secondPass = try ScrcpyDisplayPowerService.decodeDeviceMessages(from: &buffer)
+        XCTAssertEqual(secondPass, [
+            .clipboard("Hello 跨端剪贴板 🎉"),
+            .ackClipboard(42),
+            .uhidOutput(id: 7, data: Data([0xAA, 0xBB]))
+        ])
+        // Trailing partial frame [0x00, 0x00] must remain untouched
+        XCTAssertEqual(Array(buffer), [0x00, 0x00])
+
+        // Unknown opcode throws protocol error
+        var badBuffer = Data([0x7F, 0x00])
+        XCTAssertThrowsError(try ScrcpyDisplayPowerService.decodeDeviceMessages(from: &badBuffer)) { err in
+            XCTAssertEqual(err as? ScrcpyDeviceMessageDecodeError, .unknownMessageType(0x7F))
+        }
+    }
+
+    func testClipboardEchoGuardAndPrivacyFiltering() {
+        var guardState = ClipboardEchoGuard(echoWindowSeconds: 3.0)
+        let t0 = Date(timeIntervalSince1970: 1_000)
+
+        // Password manager & Finder file copy types must be ignored; web URL + plain text must pass
+        XCTAssertTrue(ClipboardEchoGuard.shouldIgnoreMacPasteboardTypes(["public.utf8-plain-text", "org.nspasteboard.ConcealedType"]))
+        XCTAssertTrue(ClipboardEchoGuard.shouldIgnoreMacPasteboardTypes(["public.file-url", "public.utf8-plain-text"]))
+        XCTAssertFalse(ClipboardEchoGuard.shouldIgnoreMacPasteboardTypes(["public.url", "public.utf8-plain-text"]))
+
+        // Mac -> Phone push records text and blocks Android's immediate echo within window
+        XCTAssertTrue(guardState.shouldPushFromMac(text: "mac-copy", changeCount: 10, rawTypes: ["public.utf8-plain-text"], now: t0))
+        guardState.recordMacPush("mac-copy", now: t0)
+        XCTAssertFalse(guardState.shouldAcceptFromPhone("mac-copy", currentMacText: "other", now: t0.addingTimeInterval(0.5)))
+        XCTAssertTrue(guardState.shouldAcceptFromPhone("mac-copy", currentMacText: "other", now: t0.addingTimeInterval(4.0)))
+
+        // Phone -> Mac write records changeCount and blocks Mac watcher from echoing back
+        XCTAssertTrue(guardState.shouldAcceptFromPhone("phone-otp-8899", currentMacText: "mac-copy", now: t0))
+        guardState.didWriteToMacPasteboard("phone-otp-8899", newChangeCount: 11, now: t0)
+        XCTAssertFalse(guardState.shouldPushFromMac(text: "phone-otp-8899", changeCount: 11, rawTypes: ["public.utf8-plain-text"], now: t0))
+        // Even if a clipboard manager bumps changeCount to 12 within 3s with same text, suppress echo
+        XCTAssertFalse(guardState.shouldPushFromMac(text: "phone-otp-8899", changeCount: 12, rawTypes: ["public.utf8-plain-text"], now: t0.addingTimeInterval(0.4)))
+        // Genuine re-copy after echo window passes
+        XCTAssertTrue(guardState.shouldPushFromMac(text: "phone-otp-8899", changeCount: 13, rawTypes: ["public.utf8-plain-text"], now: t0.addingTimeInterval(4.0)))
+    }
+
+    func testClipboardSettingsAndLauncherFlags() {
+        let app = PhoneApp(packageName: "com.tencent.mm", englishName: "WeChat", customName: "微信")
+        var settings = AppSettings()
+        XCTAssertEqual(settings.clipboardSyncMode, .bidirectional)
+
+        let bidirArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: settings,
+            landscape: false,
+            transport: .usb
+        )
+        XCTAssertTrue(bidirArgs.contains("--shortcut-mod=lsuper,rsuper"))
+        XCTAssertFalse(bidirArgs.contains("--no-clipboard-autosync"))
+
+        settings.clipboardSyncMode = .disabled
+        let disabledArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: settings,
+            landscape: false,
+            transport: .usb
+        )
+        XCTAssertTrue(disabledArgs.contains("--no-clipboard-autosync"))
+
+        let dexScriptArgs = ScrcpyLauncher.buildDexScriptArguments(
+            dexPath: "/usr/local/bin/dex",
+            settings: settings,
+            transport: .usb
+        )
+        XCTAssertTrue(dexScriptArgs.contains("--shortcut-mod=lsuper,rsuper"))
+        XCTAssertTrue(dexScriptArgs.contains("--no-clipboard-autosync"))
+    }
 }

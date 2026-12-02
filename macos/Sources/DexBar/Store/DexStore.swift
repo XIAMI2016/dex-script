@@ -42,6 +42,7 @@ public final class DexStore {
     private let configBridge: ConfigBridge
     private let adbService: AdbService
     private let displayPowerService: ScrcpyDisplayPowerService
+    private let clipboardSyncService: ClipboardSyncService
     private let launcher: ScrcpyLauncher
     private let iconExtractor: ApkIconExtractor
     private var pollTask: Task<Void, Never>?
@@ -61,7 +62,9 @@ public final class DexStore {
         self.tools = tools
         self.configBridge = ConfigBridge(configDir: tools.configDir)
         self.adbService = AdbService(tools: tools)
-        self.displayPowerService = ScrcpyDisplayPowerService(tools: tools)
+        let powerService = ScrcpyDisplayPowerService(tools: tools)
+        self.displayPowerService = powerService
+        self.clipboardSyncService = ClipboardSyncService(controlService: powerService)
         self.launcher = ScrcpyLauncher(tools: tools)
         self.iconExtractor = ApkIconExtractor(tools: tools)
         self.fileTransferStore = FileTransferStore(tools: tools, configBridge: configBridge)
@@ -168,6 +171,14 @@ public final class DexStore {
         }
     }
 
+    private func syncClipboardState() {
+        clipboardSyncService.updateState(
+            serial: device?.serial,
+            mode: settings.clipboardSyncMode,
+            isSystemAwake: isSystemAwake
+        )
+    }
+
     private func pollConnectionLightweight() async {
         let connected = await adbService.detectConnectedSerial()
         guard let (serial, transport) = connected else {
@@ -177,6 +188,7 @@ public final class DexStore {
                 lastCpuSample = nil
                 metrics = nil
                 fileTransferStore.syncDevice(nil)
+                syncClipboardState()
                 await displayPowerService.disconnect()
             }
             return
@@ -195,6 +207,7 @@ public final class DexStore {
             if !isTogglingSleep {
                 isSystemAwake = detected.isSystemAwake
             }
+            syncClipboardState()
             if lastLoadedSerial != detected.serial {
                 lastCpuSample = nil
                 metrics = nil
@@ -206,6 +219,7 @@ public final class DexStore {
             lastLoadedSerial = nil
             lastCpuSample = nil
             metrics = nil
+            syncClipboardState()
             await displayPowerService.disconnect()
         }
     }
@@ -302,6 +316,7 @@ public final class DexStore {
         lastCpuSample = snapshot.cpuSample
         if !isTogglingSleep {
             isSystemAwake = snapshot.isSystemAwake
+            syncClipboardState()
         }
         if !isTogglingScreen && !isTogglingSleep && device?.isScreenOn != snapshot.isScreenOn {
             device?.isScreenOn = snapshot.isScreenOn
@@ -328,6 +343,7 @@ public final class DexStore {
         let oldShowMetrics = settings.homeLayout.hasVisibleMetrics
         mutate(&settings)
         configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
+        syncClipboardState()
         if isPopoverVisible && (oldInterval != settings.refreshIntervalSeconds || oldShowMetrics != settings.homeLayout.hasVisibleMetrics) {
             restartFastPollIfNeeded()
         }
@@ -336,6 +352,7 @@ public final class DexStore {
     public func resetSettings() {
         settings = AppSettings()
         configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
+        syncClipboardState()
         if isPopoverVisible {
             restartFastPollIfNeeded()
         }
@@ -375,6 +392,7 @@ public final class DexStore {
         isTogglingSleep = true
         isSystemAwake = !asleep
         device?.isScreenOn = !asleep
+        syncClipboardState()
 
         Task { [weak self] in
             guard let self else { return }
@@ -402,6 +420,7 @@ public final class DexStore {
         device?.isScreenOn = on
         if on && !isSystemAwake {
             isSystemAwake = true
+            syncClipboardState()
         }
 
         Task { [weak self] in
@@ -414,6 +433,7 @@ public final class DexStore {
             } catch {
                 self.device?.isScreenOn = previousState
                 self.isSystemAwake = previousAwake
+                self.syncClipboardState()
                 self.isTogglingScreen = false
                 self.showTransientStatus(error.localizedDescription)
                 return
@@ -438,12 +458,17 @@ public final class DexStore {
                 await self.adbService.wakeScreen(serial: dev.serial)
                 self.isSystemAwake = true
                 self.device?.isScreenOn = true
+                self.syncClipboardState()
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
 
             let iconURL = await self.iconExtractor.cachedIconPath(for: app.packageName)
             let existingIconURL = FileManager.default.fileExists(atPath: iconURL.path) ? iconURL : nil
             let serial = dev.serial
+            let locked = await self.adbService.isDeviceLocked(serial: serial)
+            if locked {
+                await self.ensurePhysicalScreen(serial: serial, on: true)
+            }
 
             do {
                 let launchedNew = try self.launcher.launchApp(
@@ -466,7 +491,13 @@ public final class DexStore {
                     self.runningPackages.insert(app.packageName)
                     self.runningCount = self.launcher.runningCount()
                     self.refreshCacheStats()
-                    await self.applySingleAppScreenOffPolicy(serial: serial, delayNs: 800_000_000)
+                    if locked {
+                        self.showTransientStatus("请先解锁手机（锁屏下禁用剪贴板），解锁后自动关屏")
+                    }
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false)
+                } else if locked {
+                    self.showTransientStatus("请先解锁手机（锁屏状态下 Android 禁用剪贴板）")
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false)
                 }
             } catch {
                 self.showTransientStatus("启动失败：\(error.localizedDescription)")
@@ -486,6 +517,7 @@ public final class DexStore {
                 await self.adbService.wakeScreen(serial: serial)
                 self.isSystemAwake = true
                 self.device?.isScreenOn = true
+                self.syncClipboardState()
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
 
@@ -534,6 +566,7 @@ public final class DexStore {
             if !self.isSystemAwake {
                 await self.adbService.wakeScreen(serial: serial)
                 self.isSystemAwake = true
+                self.syncClipboardState()
                 try? await Task.sleep(nanoseconds: 300_000_000)
             }
             await self.ensurePhysicalScreen(serial: serial, on: true)
@@ -618,6 +651,7 @@ public final class DexStore {
                 }
                 let stillLocked = await self.adbService.isDeviceLocked(serial: serial)
                 if !stillLocked {
+                    self.clipboardSyncService.resyncMacClipboardAfterUnlock()
                     guard self.launcher.runningCount() > 0,
                           !self.launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else {
                         return
@@ -661,6 +695,7 @@ public final class DexStore {
         pollTask?.cancel()
         fastPollTask?.cancel()
         unlockWatchTask?.cancel()
+        clipboardSyncService.stop()
         stopAllApps()
         await fileTransferStore.cancelAllAndCleanupForTermination()
         await displayPowerService.disconnect()
@@ -718,6 +753,7 @@ public final class DexStore {
         guard launcher.runningCount() == 0, device?.serial == serial else { return }
         isSystemAwake = false
         device?.isScreenOn = false
+        syncClipboardState()
         await adbService.sleepScreen(serial: serial)
     }
 

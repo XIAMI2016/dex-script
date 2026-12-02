@@ -52,12 +52,15 @@ public final class ScrcpyLauncher {
             "--mouse=sdk",
             "--display-ime-policy=local",
             "--window-title=\(app.displayName) (dex app)",
-            "--shortcut-mod=lsuper",
+            "--shortcut-mod=lsuper,rsuper",
             "--keep-active",
             "--disable-screensaver",
             "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrate)M"
         ]
+        if settings.clipboardSyncMode != .bidirectional {
+            args.append("--no-clipboard-autosync")
+        }
         if settings.stayAwake && transport == .usb {
             args.append("--stay-awake")
         }
@@ -86,12 +89,15 @@ public final class ScrcpyLauncher {
             "--mouse-bind=++++:bhsn",
             "--display-ime-policy=local",
             "--window-title=Galaxy DeX",
-            "--shortcut-mod=lsuper",
+            "--shortcut-mod=lsuper,rsuper",
             "--keep-active",
             "--disable-screensaver",
             "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrate)M"
         ]
+        if settings.clipboardSyncMode != .bidirectional {
+            args.append("--no-clipboard-autosync")
+        }
         if settings.keepAppOnClose {
             args.append("--no-vd-destroy-content")
         }
@@ -119,12 +125,15 @@ public final class ScrcpyLauncher {
             "-s", serial,
             "--keyboard=uhid",
             "--window-title=\(deviceName) (Mirror)",
-            "--shortcut-mod=lsuper",
+            "--shortcut-mod=lsuper,rsuper",
             "--keep-active",
             "--disable-screensaver",
             "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrate)M"
         ]
+        if settings.clipboardSyncMode != .bidirectional {
+            args.append("--no-clipboard-autosync")
+        }
         if settings.stayAwake && transport == .usb {
             args.append("--stay-awake")
         }
@@ -156,13 +165,17 @@ public final class ScrcpyLauncher {
         } else {
             args.append("--wifi")
         }
-        // Pass IME policy, FPS, bitrate, and audio via `--` so both older and newer `dex` scripts work seamlessly.
+        // Pass IME policy, FPS, bitrate, shortcut modifiers, clipboard sync, and audio via `--` so both older and newer `dex` scripts work seamlessly.
         args += [
             "--",
+            "--shortcut-mod=lsuper,rsuper",
             "--display-ime-policy=local",
             "--max-fps=\(fps)",
             "--video-bit-rate=\(bitrate)M"
         ]
+        if settings.clipboardSyncMode != .bidirectional {
+            args.append("--no-clipboard-autosync")
+        }
         if settings.muteAudio {
             args.append("--no-audio")
         }

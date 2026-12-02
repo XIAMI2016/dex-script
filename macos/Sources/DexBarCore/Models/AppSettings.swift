@@ -76,6 +76,30 @@ public enum DexResolution: String, Codable, CaseIterable, Sendable {
     public var dpiPart: String { "160" }
 }
 
+public enum ClipboardSyncMode: String, Codable, CaseIterable, Sendable {
+    case bidirectional
+    case phoneToMac
+    case macToPhone
+    case disabled
+
+    public var displayName: String {
+        switch self {
+        case .bidirectional: return "双向同步"
+        case .phoneToMac: return "仅手机 → Mac"
+        case .macToPhone: return "仅 Mac → 手机"
+        case .disabled: return "关闭"
+        }
+    }
+
+    public var syncsPhoneToMac: Bool {
+        self == .bidirectional || self == .phoneToMac
+    }
+
+    public var syncsMacToPhone: Bool {
+        self == .bidirectional || self == .macToPhone
+    }
+}
+
 public struct HomeLayoutSettings: Codable, Equatable, Sendable {
     public var showPerformanceStrip: Bool
     public var showCpu: Bool
@@ -135,6 +159,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var singleInstance: Bool
     public var dockAppIcon: Bool
     public var autoSwitchAsciiInput: Bool
+    public var clipboardSyncMode: ClipboardSyncMode
     public var stayAwake: Bool
     public var refreshIntervalSeconds: Int
     public var homeLayout: HomeLayoutSettings
@@ -158,6 +183,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         singleInstance: Bool = true,
         dockAppIcon: Bool = true,
         autoSwitchAsciiInput: Bool = true,
+        clipboardSyncMode: ClipboardSyncMode = .bidirectional,
         stayAwake: Bool = false,
         refreshIntervalSeconds: Int = 5,
         homeLayout: HomeLayoutSettings = HomeLayoutSettings()
@@ -175,6 +201,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.singleInstance = singleInstance
         self.dockAppIcon = dockAppIcon
         self.autoSwitchAsciiInput = autoSwitchAsciiInput
+        self.clipboardSyncMode = clipboardSyncMode
         self.stayAwake = stayAwake
         self.refreshIntervalSeconds = refreshIntervalSeconds
         self.homeLayout = homeLayout
@@ -215,6 +242,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         singleInstance = try c.decodeIfPresent(Bool.self, forKey: .singleInstance) ?? true
         dockAppIcon = try c.decodeIfPresent(Bool.self, forKey: .dockAppIcon) ?? true
         autoSwitchAsciiInput = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchAsciiInput) ?? true
+        clipboardSyncMode = try c.decodeIfPresent(ClipboardSyncMode.self, forKey: .clipboardSyncMode) ?? .bidirectional
         stayAwake = try c.decodeIfPresent(Bool.self, forKey: .stayAwake) ?? false
         refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 5
         homeLayout = try c.decodeIfPresent(HomeLayoutSettings.self, forKey: .homeLayout) ?? HomeLayoutSettings()

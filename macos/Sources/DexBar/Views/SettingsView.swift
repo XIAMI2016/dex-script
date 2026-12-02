@@ -49,6 +49,7 @@ struct SettingsView: View {
     }
 
     private var hasWindowPowerMatches: Bool {
+        matches("跨端剪贴板同步", "剪贴板", "双向", "复制", "粘贴", "clipboard") ||
         matches("单实例运行", "单实例", "置顶") ||
         matches("程序坞显示真实应用图标", "程序坞", "Dock", "图标") ||
         matches("投屏窗口自动切换英文输入法", "输入法", "ABC", "英文") ||
@@ -443,6 +444,24 @@ struct SettingsView: View {
     private var windowPowerCard: some View {
         SettingsCard(title: "窗口与电源行为") {
             VStack(spacing: 8) {
+                if matches("跨端剪贴板同步", "剪贴板", "双向", "复制", "粘贴", "clipboard") {
+                    HStack {
+                        Text("跨端剪贴板同步")
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { store.settings.clipboardSyncMode },
+                            set: { mode in store.updateSettings { $0.clipboardSyncMode = mode } }
+                        )) {
+                            ForEach(ClipboardSyncMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 126)
+                    }
+                }
+
                 if matches("单实例运行", "单实例", "置顶") {
                     SettingsToggleRow(
                         title: "单实例运行",
