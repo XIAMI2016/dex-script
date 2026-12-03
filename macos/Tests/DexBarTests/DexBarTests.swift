@@ -87,18 +87,32 @@ final class DexBarTests: XCTestCase {
             app: app,
             settings: settings,
             landscape: false,
-            transport: .usb
+            transport: .usb,
+            noPowerOn: true
         )
         XCTAssertTrue(portraitArgs.contains("--new-display=/560"))
+        XCTAssertTrue(portraitArgs.contains("--max-size=1600"))
         XCTAssertTrue(portraitArgs.contains("--no-vd-system-decorations"))
         XCTAssertTrue(portraitArgs.contains("--start-app=+com.tencent.mm"))
         XCTAssertTrue(portraitArgs.contains("--mouse=sdk"))
         XCTAssertTrue(portraitArgs.contains("--display-ime-policy=local"))
         XCTAssertTrue(portraitArgs.contains("--max-fps=45"))
         XCTAssertTrue(portraitArgs.contains("--video-bit-rate=8M"))
+        XCTAssertTrue(portraitArgs.contains("--no-power-on"))
+        XCTAssertTrue(portraitArgs.contains("--no-clipboard-autosync"))
         XCTAssertFalse(portraitArgs.contains("--stay-awake"))
         XCTAssertFalse(portraitArgs.contains("--no-vd-destroy-content"))
         XCTAssertFalse(portraitArgs.contains("--no-audio"))
+
+        let secondWindowArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: settings,
+            landscape: false,
+            transport: .usb,
+            suppressAudio: true
+        )
+        XCTAssertTrue(secondWindowArgs.contains("--no-audio"))
 
         var wifiSettings = AppSettings(
             muteAudio: true,
@@ -118,6 +132,7 @@ final class DexBarTests: XCTestCase {
             transport: .wifi
         )
         XCTAssertTrue(wifiLandscape.contains("--new-display=1280x720/200"))
+        XCTAssertFalse(wifiLandscape.contains(where: { $0.hasPrefix("--max-size=") }))
         XCTAssertTrue(wifiLandscape.contains("--start-app=com.tencent.mm"))
         XCTAssertTrue(wifiLandscape.contains("--display-ime-policy=local"))
         XCTAssertTrue(wifiLandscape.contains("--max-fps=30"))
@@ -127,27 +142,44 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(wifiLandscape.contains("--no-vd-destroy-content"))
         XCTAssertFalse(wifiLandscape.contains("--stay-awake"))
 
+        var powerSaverWithAudio = wifiSettings
+        powerSaverWithAudio.muteAudio = false
+        let powerSaverAudioArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: powerSaverWithAudio,
+            landscape: false,
+            transport: .usb
+        )
+        XCTAssertTrue(powerSaverAudioArgs.contains("--max-size=1280"))
+        XCTAssertTrue(powerSaverAudioArgs.contains("--audio-bit-rate=64K"))
+        XCTAssertFalse(powerSaverAudioArgs.contains("--no-audio"))
+
         let dexArgs = ScrcpyLauncher.buildDeXArguments(
             serial: "R5CX1234567",
             settings: wifiSettings,
-            transport: .usb
+            transport: .usb,
+            noPowerOn: true
         )
         XCTAssertTrue(dexArgs.contains("--new-display=1920x1080/160"))
         XCTAssertTrue(dexArgs.contains("--display-ime-policy=local"))
         XCTAssertTrue(dexArgs.contains("--max-fps=30"))
         XCTAssertTrue(dexArgs.contains("--video-bit-rate=4M"))
         XCTAssertTrue(dexArgs.contains("--stay-awake"))
+        XCTAssertTrue(dexArgs.contains("--no-power-on"))
 
         let scriptArgs = ScrcpyLauncher.buildDexScriptArguments(
             dexPath: "/usr/local/bin/dex",
             settings: wifiSettings,
-            transport: .usb
+            transport: .usb,
+            noPowerOn: true
         )
         XCTAssertTrue(scriptArgs.contains("--res"))
         XCTAssertTrue(scriptArgs.contains("1920x1080"))
         XCTAssertTrue(scriptArgs.contains("--usb"))
         XCTAssertTrue(scriptArgs.contains("--display-ime-policy=local"))
         XCTAssertTrue(scriptArgs.contains("--max-fps=30"))
+        XCTAssertTrue(scriptArgs.contains("--no-power-on"))
         XCTAssertFalse(scriptArgs.contains("--cjk"))
         XCTAssertFalse(scriptArgs.contains("--no-cjk"))
 
@@ -158,6 +190,7 @@ final class DexBarTests: XCTestCase {
             transport: .usb
         )
         XCTAssertTrue(mirrorArgs.contains("--window-title=Galaxy S24+ (Mirror)"))
+        XCTAssertTrue(mirrorArgs.contains("--max-size=1280"))
         XCTAssertTrue(mirrorArgs.contains("--max-fps=30"))
         XCTAssertTrue(mirrorArgs.contains("--video-bit-rate=4M"))
         XCTAssertTrue(mirrorArgs.contains("--no-audio"))
@@ -586,7 +619,9 @@ final class DexBarTests: XCTestCase {
             transport: .usb
         )
         XCTAssertTrue(bidirArgs.contains("--shortcut-mod=lsuper,rsuper"))
-        XCTAssertFalse(bidirArgs.contains("--no-clipboard-autosync"))
+        // DexBar's control channel handles bidirectional clipboard sync centrally,
+        // so individual scrcpy windows always disable duplicate clipboard autosync.
+        XCTAssertTrue(bidirArgs.contains("--no-clipboard-autosync"))
 
         settings.clipboardSyncMode = .disabled
         let disabledArgs = ScrcpyLauncher.buildAppArguments(

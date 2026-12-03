@@ -123,7 +123,7 @@ public final class ClipboardSyncService {
     public init(
         controlService: ScrcpyDisplayPowerService,
         pasteboard: NSPasteboard = .general,
-        pollIntervalNanoseconds: UInt64 = 600_000_000
+        pollIntervalNanoseconds: UInt64 = 350_000_000
     ) {
         self.controlService = controlService
         self.pasteboard = pasteboard

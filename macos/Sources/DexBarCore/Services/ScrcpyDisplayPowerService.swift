@@ -339,13 +339,21 @@ public actor ScrcpyDisplayPowerService {
     }
 
     /// Configures whether the control-only `scrcpy-server` pushes phone clipboard changes (`clipboard_autosync`),
-    /// and optionally ensures an active control session is running when `connectIfNeeded` is `true`.
+    /// and tears down any active session when `connectIfNeeded` is `false` (e.g. phone sleeping/Doze or disconnected)
+    /// so no lingering `app_process` or `adb forward` tunnel prevents deep sleep.
     public func configureClipboardAutosync(
         enabled: Bool,
         serial: String?,
         connectIfNeeded: Bool
     ) async {
         clipboardAutosyncEnabled = enabled
+
+        guard connectIfNeeded, let serial else {
+            if activeSession != nil {
+                await teardownSession()
+            }
+            return
+        }
 
         if let session = activeSession {
             let isHealthy = session.serial == serial
@@ -358,9 +366,7 @@ public actor ScrcpyDisplayPowerService {
             await teardownSession()
         }
 
-        if connectIfNeeded, let serial {
-            _ = try? await ensureHealthySession(serial: serial)
-        }
+        _ = try? await ensureHealthySession(serial: serial)
     }
 
     public func hasHealthySession(for serial: String) -> Bool {

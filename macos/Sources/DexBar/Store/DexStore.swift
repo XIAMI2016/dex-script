@@ -49,6 +49,9 @@ public final class DexStore {
     private var fastPollTask: Task<Void, Never>?
     private var unlockWatchTask: Task<Void, Never>?
     private var wakeObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var screenSleepObserver: NSObjectProtocol?
+    private var screenWakeObserver: NSObjectProtocol?
     private var appActivateObserver: NSObjectProtocol?
     private var savedInputSourceID: String?
     private var isPhoneWindowFocused = false
@@ -81,14 +84,70 @@ public final class DexStore {
     }
 
     private func observeSystemWake() {
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
+        let nc = NSWorkspace.shared.notificationCenter
+        wakeObserver = nc.addObserver(
             forName: NSWorkspace.didWakeNotification,
             object: nil,
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.pollConnectionLightweight()
+                self?.syncClipboardState()
             }
+        }
+        sleepObserver = nc.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.handleMacWillSleep()
+            }
+        }
+        screenSleepObserver = nc.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.handleMacScreenDidSleep()
+            }
+        }
+        screenWakeObserver = nc.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.syncClipboardState()
+            }
+        }
+    }
+
+    private func handleMacWillSleep() async {
+        fastPollTask?.cancel()
+        fastPollTask = nil
+        unlockWatchTask?.cancel()
+        unlockWatchTask = nil
+
+        if launcher.runningCount() > 0 {
+            launcher.stopAll()
+            runningPackages.removeAll()
+            runningCount = 0
+            if let serial = device?.serial {
+                await sleepDeviceAfterAllSessionsClosed(serial: serial)
+            }
+        }
+        await displayPowerService.disconnect()
+    }
+
+    private func handleMacScreenDidSleep() async {
+        fastPollTask?.cancel()
+        fastPollTask = nil
+        // When no scrcpy window is open and Mac display turns off, disconnect the idle
+        // control channel so the phone can enter deep Doze without a lingering app_process.
+        if launcher.runningCount() == 0 {
+            await displayPowerService.disconnect()
         }
     }
 
@@ -477,6 +536,7 @@ public final class DexStore {
                     settings: self.settings,
                     landscape: landscape,
                     forceRestart: forceRestart,
+                    noPowerOn: !locked,
                     iconPngURL: existingIconURL
                 ) { [weak self] pkg, shouldDestroyOnPhone in
                     Task { @MainActor [weak self] in
@@ -494,10 +554,10 @@ public final class DexStore {
                     if locked {
                         self.showTransientStatus("请先解锁手机（锁屏下禁用剪贴板），解锁后自动关屏")
                     }
-                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false)
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false, knownLocked: locked)
                 } else if locked {
                     self.showTransientStatus("请先解锁手机（锁屏状态下 Android 禁用剪贴板）")
-                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false)
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false, knownLocked: locked)
                 }
             } catch {
                 self.showTransientStatus("启动失败：\(error.localizedDescription)")
@@ -528,7 +588,7 @@ public final class DexStore {
             }
 
             do {
-                let launchedNew = try self.launcher.launchFullDeX(device: dev, settings: self.settings) { [weak self] exitCode, errSummary in
+                let launchedNew = try self.launcher.launchFullDeX(device: dev, settings: self.settings, noPowerOn: !locked) { [weak self] exitCode, errSummary in
                     Task { @MainActor [weak self] in
                         self?.syncRunningState(exitedPackage: ScrcpyLauncher.dexSessionKey, allowAutoSleep: true)
                         if exitCode != 0, let errSummary, !errSummary.isEmpty {
@@ -543,7 +603,7 @@ public final class DexStore {
                     } else {
                         self.showTransientStatus("正在启动完整 DeX 桌面...")
                     }
-                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 1_000_000_000, announceUnlockHint: false)
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 1_000_000_000, announceUnlockHint: false, knownLocked: locked)
                 }
             } catch {
                 self.showTransientStatus("启动 DeX 失败：\(error.localizedDescription)")
@@ -613,14 +673,28 @@ public final class DexStore {
         await ensurePhysicalScreen(serial: serial, on: false)
     }
 
-    /// For DeX sessions: keep phone awake (not asleep) and turn OFF the physical screen
+    /// For DeX and single-app sessions: keep phone awake (not asleep) and turn OFF the physical screen
     /// once unlocked (unless Mirror mode is active, which always keeps the physical screen ON).
-    private func applyAutoScreenOffPolicy(serial: String, delayNs: UInt64, announceUnlockHint: Bool) async {
+    private func applyAutoScreenOffPolicy(
+        serial: String,
+        delayNs: UInt64,
+        announceUnlockHint: Bool,
+        knownLocked: Bool? = nil
+    ) async {
         guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else { return }
         guard launcher.runningCount() > 0 else { return }
 
-        let locked = await adbService.isDeviceLocked(serial: serial)
+        let locked: Bool
+        if let knownLocked {
+            locked = knownLocked
+        } else {
+            locked = await adbService.isDeviceLocked(serial: serial)
+        }
         if !locked {
+            // If physical screen is already off and we launched with `--no-power-on`, skip redundant power-off.
+            if device?.serial == serial && device?.isScreenOn == false {
+                return
+            }
             try? await Task.sleep(nanoseconds: delayNs)
             guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey),
                   launcher.runningCount() > 0,
@@ -683,12 +757,25 @@ public final class DexStore {
 
     public func shutdown() async {
         isShuttingDown = true
+        let nc = NSWorkspace.shared.notificationCenter
         if let wakeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver)
+            nc.removeObserver(wakeObserver)
             self.wakeObserver = nil
         }
+        if let sleepObserver {
+            nc.removeObserver(sleepObserver)
+            self.sleepObserver = nil
+        }
+        if let screenSleepObserver {
+            nc.removeObserver(screenSleepObserver)
+            self.screenSleepObserver = nil
+        }
+        if let screenWakeObserver {
+            nc.removeObserver(screenWakeObserver)
+            self.screenWakeObserver = nil
+        }
         if let appActivateObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(appActivateObserver)
+            nc.removeObserver(appActivateObserver)
             self.appActivateObserver = nil
         }
         restoreSavedInputSourceIfNeeded()
@@ -778,6 +865,10 @@ public final class DexStore {
     }
 
     private func scheduleIconExtraction(for dev: PhoneDevice) {
+        // Avoid pulling full base.apk files (often 100-300 MB each) over Wi-Fi radio;
+        // cached icons from previous USB sessions are already loaded by preloadCachedIcons().
+        guard dev.transport == .usb else { return }
+
         let pinned = pinnedPackages
         let visibleUser = apps.filter { !$0.isSystem }.prefix(15).map(\.packageName)
 
@@ -785,10 +876,8 @@ public final class DexStore {
             for pkg in pinned {
                 await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
             }
-            if dev.transport == .usb {
-                for pkg in visibleUser where !pinned.contains(pkg) {
-                    await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
-                }
+            for pkg in visibleUser where !pinned.contains(pkg) {
+                await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
             }
             await self?.refreshCacheStats()
         }

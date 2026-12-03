@@ -41,6 +41,17 @@ public enum PerformancePreset: String, Codable, CaseIterable, Sendable {
         case .custom: return nil
         }
     }
+
+    /// Maximum long-edge encoding dimension for portrait single-app and Mirror modes.
+    /// Avoids encoding native 2K/QHD+ (e.g. 1440×3120) when displayed in a compact Mac window.
+    public var defaultMaxSize: Int? {
+        switch self {
+        case .powerSaver: return 1280
+        case .balanced: return 1600
+        case .smooth: return nil
+        case .custom: return nil
+        }
+    }
 }
 
 public enum LandscapeResolution: String, Codable, CaseIterable, Sendable {
@@ -225,6 +236,14 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case .usb: return max(1, usbBitrateMbps)
         case .wifi: return max(1, wifiBitrateMbps)
         }
+    }
+
+    public var effectiveMaxSize: Int? {
+        performancePreset.defaultMaxSize
+    }
+
+    public var effectiveAudioBitrate: String? {
+        performancePreset == .powerSaver ? "64K" : nil
     }
 
     public init(from decoder: Decoder) throws {

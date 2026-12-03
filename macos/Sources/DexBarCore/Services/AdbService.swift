@@ -67,8 +67,11 @@ public final class AdbService {
     }
 
     public func wakeScreen(serial: String) async {
-        _ = await shell(serial: serial, ["input", "-d", "0", "keyevent", "KEYCODE_WAKEUP"], timeout: 4)
-        _ = await shell(serial: serial, ["input", "keyevent", "KEYCODE_WAKEUP"], timeout: 4)
+        _ = await shell(
+            serial: serial,
+            ["input -d 0 keyevent KEYCODE_WAKEUP 2>/dev/null || input keyevent KEYCODE_WAKEUP"],
+            timeout: 4
+        )
     }
 
     public func forceStopApp(serial: String, packageName: String) async {
@@ -76,12 +79,17 @@ public final class AdbService {
     }
 
     /// Checks whether the phone's lockscreen / keyguard is currently locked.
+    /// Queries lightweight `dumpsys trust` first and only falls back to `dumpsys window policy`
+    /// when `deviceLocked=` is unavailable, avoiding heavy full `dumpsys window` calls.
     public func isDeviceLocked(serial: String) async -> Bool {
         let script = """
+        T=$(dumpsys trust 2>/dev/null | grep -m1 "deviceLocked=")
         echo "---TRUST---"
-        dumpsys trust 2>/dev/null | grep -m1 "deviceLocked="
-        echo "---WIN---"
-        dumpsys window 2>/dev/null | grep -E -m3 "isStatusBarKeyguard=|mDreamingLockscreen="
+        echo "$T"
+        if [ -z "$T" ]; then
+          echo "---WIN---"
+          dumpsys window policy 2>/dev/null | grep -E -m3 "isStatusBarKeyguard=|mDreamingLockscreen="
+        fi
         """
         let raw = await shell(serial: serial, [script], timeout: 4)
         let sections = Self.parseSections(raw)
@@ -92,7 +100,8 @@ public final class AdbService {
     }
 
     /// Fetches physical screen power state, wakefulness, battery level, and optional CPU/RAM/temp metrics
-    /// in a single lightweight `adb shell` round-trip. Never invokes heavy `top`.
+    /// in a single lightweight `adb shell` round-trip. Reads sysfs battery stats when available to avoid
+    /// unnecessary Binder IPC (`dumpsys battery`) and never invokes heavy `top`.
     public func fetchLiveSnapshot(
         serial: String,
         previousCpuSample: CpuSample?,
@@ -110,7 +119,14 @@ public final class AdbService {
             echo "---MEM---"
             head -n 5 /proc/meminfo 2>/dev/null
             echo "---BAT---"
-            dumpsys battery 2>/dev/null | grep -E "level:|temperature:"
+            CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
+            TMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
+            if [ -n "$CAP" ]; then
+              echo "level: $CAP"
+              [ -n "$TMP" ] && echo "temperature: $TMP"
+            else
+              dumpsys battery 2>/dev/null | grep -E "level:|temperature:"
+            fi
             echo "---PWR---"
             dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
             echo "---SF---"
@@ -119,7 +135,12 @@ public final class AdbService {
         } else {
             script = """
             echo "---BAT---"
-            dumpsys battery 2>/dev/null | grep -E "level:"
+            CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
+            if [ -n "$CAP" ]; then
+              echo "level: $CAP"
+            else
+              dumpsys battery 2>/dev/null | grep -E "level:"
+            fi
             echo "---PWR---"
             dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
             echo "---SF---"

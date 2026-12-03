@@ -21,7 +21,9 @@ public final class ScrcpyLauncher {
         settings: AppSettings,
         landscape: Bool,
         forceRestart: Bool? = nil,
-        transport: DeviceTransport
+        transport: DeviceTransport,
+        suppressAudio: Bool = false,
+        noPowerOn: Bool = false
     ) -> [String] {
         let shouldRestart = forceRestart ?? settings.restartOnLaunch
         let startTarget = shouldRestart ? "+\(app.packageName)" : app.packageName
@@ -44,6 +46,9 @@ public final class ScrcpyLauncher {
             "--no-vd-system-decorations",
             "--start-app=\(startTarget)"
         ]
+        if !landscape, let maxSize = settings.effectiveMaxSize {
+            args.append("--max-size=\(maxSize)")
+        }
         if settings.keepAppOnClose {
             args.append("--no-vd-destroy-content")
         }
@@ -56,10 +61,11 @@ public final class ScrcpyLauncher {
             "--keep-active",
             "--disable-screensaver",
             "--max-fps=\(fps)",
-            "--video-bit-rate=\(bitrate)M"
+            "--video-bit-rate=\(bitrate)M",
+            "--no-clipboard-autosync"
         ]
-        if settings.clipboardSyncMode != .bidirectional {
-            args.append("--no-clipboard-autosync")
+        if noPowerOn {
+            args.append("--no-power-on")
         }
         if settings.stayAwake && transport == .usb {
             args.append("--stay-awake")
@@ -67,8 +73,10 @@ public final class ScrcpyLauncher {
         if transport == .wifi {
             args.append("--video-buffer=50")
         }
-        if settings.muteAudio {
+        if settings.muteAudio || suppressAudio {
             args.append("--no-audio")
+        } else if let audioBitrate = settings.effectiveAudioBitrate {
+            args.append("--audio-bit-rate=\(audioBitrate)")
         }
         return args
     }
@@ -76,7 +84,9 @@ public final class ScrcpyLauncher {
     public static func buildDeXArguments(
         serial: String,
         settings: AppSettings,
-        transport: DeviceTransport
+        transport: DeviceTransport,
+        suppressAudio: Bool = false,
+        noPowerOn: Bool = false
     ) -> [String] {
         let bitrate = settings.effectiveBitrateMbps(for: transport)
         let fps = max(15, settings.maxFps)
@@ -93,10 +103,11 @@ public final class ScrcpyLauncher {
             "--keep-active",
             "--disable-screensaver",
             "--max-fps=\(fps)",
-            "--video-bit-rate=\(bitrate)M"
+            "--video-bit-rate=\(bitrate)M",
+            "--no-clipboard-autosync"
         ]
-        if settings.clipboardSyncMode != .bidirectional {
-            args.append("--no-clipboard-autosync")
+        if noPowerOn {
+            args.append("--no-power-on")
         }
         if settings.keepAppOnClose {
             args.append("--no-vd-destroy-content")
@@ -107,8 +118,10 @@ public final class ScrcpyLauncher {
         if transport == .wifi {
             args.append("--video-buffer=50")
         }
-        if settings.muteAudio {
+        if settings.muteAudio || suppressAudio {
             args.append("--no-audio")
+        } else if let audioBitrate = settings.effectiveAudioBitrate {
+            args.append("--audio-bit-rate=\(audioBitrate)")
         }
         return args
     }
@@ -117,7 +130,8 @@ public final class ScrcpyLauncher {
         serial: String,
         deviceName: String,
         settings: AppSettings,
-        transport: DeviceTransport
+        transport: DeviceTransport,
+        suppressAudio: Bool = false
     ) -> [String] {
         let bitrate = settings.effectiveBitrateMbps(for: transport)
         let fps = max(15, settings.maxFps)
@@ -129,10 +143,11 @@ public final class ScrcpyLauncher {
             "--keep-active",
             "--disable-screensaver",
             "--max-fps=\(fps)",
-            "--video-bit-rate=\(bitrate)M"
+            "--video-bit-rate=\(bitrate)M",
+            "--no-clipboard-autosync"
         ]
-        if settings.clipboardSyncMode != .bidirectional {
-            args.append("--no-clipboard-autosync")
+        if let maxSize = settings.effectiveMaxSize {
+            args.append("--max-size=\(maxSize)")
         }
         if settings.stayAwake && transport == .usb {
             args.append("--stay-awake")
@@ -140,8 +155,10 @@ public final class ScrcpyLauncher {
         if transport == .wifi {
             args.append("--video-buffer=50")
         }
-        if settings.muteAudio {
+        if settings.muteAudio || suppressAudio {
             args.append("--no-audio")
+        } else if let audioBitrate = settings.effectiveAudioBitrate {
+            args.append("--audio-bit-rate=\(audioBitrate)")
         }
         return args
     }
@@ -149,7 +166,9 @@ public final class ScrcpyLauncher {
     public static func buildDexScriptArguments(
         dexPath: String,
         settings: AppSettings,
-        transport: DeviceTransport
+        transport: DeviceTransport,
+        suppressAudio: Bool = false,
+        noPowerOn: Bool = false
     ) -> [String] {
         let bitrate = settings.effectiveBitrateMbps(for: transport)
         let fps = max(15, settings.maxFps)
@@ -171,13 +190,16 @@ public final class ScrcpyLauncher {
             "--shortcut-mod=lsuper,rsuper",
             "--display-ime-policy=local",
             "--max-fps=\(fps)",
-            "--video-bit-rate=\(bitrate)M"
+            "--video-bit-rate=\(bitrate)M",
+            "--no-clipboard-autosync"
         ]
-        if settings.clipboardSyncMode != .bidirectional {
-            args.append("--no-clipboard-autosync")
+        if noPowerOn {
+            args.append("--no-power-on")
         }
-        if settings.muteAudio {
+        if settings.muteAudio || suppressAudio {
             args.append("--no-audio")
+        } else if let audioBitrate = settings.effectiveAudioBitrate {
+            args.append("--audio-bit-rate=\(audioBitrate)")
         }
         return args
     }
@@ -290,6 +312,7 @@ public final class ScrcpyLauncher {
         settings: AppSettings,
         landscape: Bool = false,
         forceRestart: Bool? = nil,
+        noPowerOn: Bool = false,
         iconPngURL: URL? = nil,
         onExit: @escaping @Sendable (_ packageName: String, _ shouldDestroyOnPhone: Bool) -> Void
     ) throws -> Bool {
@@ -300,13 +323,18 @@ public final class ScrcpyLauncher {
             stopApp(app.packageName, suppressForceStop: true)
         }
 
+        // Only the first active mirrored window forwards audio to avoid spawning duplicate
+        // Android AudioRecord + Opus pipelines when multiple windows are open.
+        let suppressAudio = runningCount() > 0
         let args = Self.buildAppArguments(
             serial: device.serial,
             app: app,
             settings: settings,
             landscape: landscape,
             forceRestart: forceRestart,
-            transport: device.transport
+            transport: device.transport,
+            suppressAudio: suppressAudio,
+            noPowerOn: noPowerOn
         )
 
         let process = Process()
@@ -361,12 +389,14 @@ public final class ScrcpyLauncher {
     public func launchFullDeX(
         device: PhoneDevice,
         settings: AppSettings,
+        noPowerOn: Bool = false,
         onExit: (@Sendable (_ exitCode: Int32, _ errorSummary: String?) -> Void)? = nil
     ) throws -> Bool {
         if settings.singleInstance && activateRunningApp(Self.dexSessionKey) {
             return false
         }
 
+        let suppressAudio = runningCount() > 0
         let process = Process()
         var env = ProcessInfo.processInfo.environment
         env["ADB"] = tools.adbPath
@@ -383,14 +413,18 @@ public final class ScrcpyLauncher {
             process.arguments = Self.buildDexScriptArguments(
                 dexPath: dexPath,
                 settings: settings,
-                transport: device.transport
+                transport: device.transport,
+                suppressAudio: suppressAudio,
+                noPowerOn: noPowerOn
             )
         } else {
             process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
             process.arguments = Self.buildDeXArguments(
                 serial: device.serial,
                 settings: settings,
-                transport: device.transport
+                transport: device.transport,
+                suppressAudio: suppressAudio,
+                noPowerOn: noPowerOn
             )
             if let serverPath = tools.scrcpyServerPath {
                 env["SCRCPY_SERVER_PATH"] = serverPath
@@ -472,12 +506,14 @@ public final class ScrcpyLauncher {
             env.removeValue(forKey: "SCRCPY_SERVER_PATH")
         }
 
+        let suppressAudio = runningCount() > 0
         process.executableURL = URL(fileURLWithPath: tools.scrcpyPath)
         process.arguments = Self.buildMirrorArguments(
             serial: device.serial,
             deviceName: device.modelName,
             settings: settings,
-            transport: device.transport
+            transport: device.transport,
+            suppressAudio: suppressAudio
         )
         process.environment = env
         process.standardOutput = FileHandle.nullDevice
