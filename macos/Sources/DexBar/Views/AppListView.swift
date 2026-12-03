@@ -12,31 +12,6 @@ struct AppListView: View {
                     .foregroundStyle(.secondary)
 
                 Spacer()
-
-                HStack(spacing: 2) {
-                    ForEach(AppFilterMode.allCases, id: \.self) { mode in
-                        Button {
-                            store.filterMode = mode
-                        } label: {
-                            Text(mode.rawValue)
-                                .font(.system(size: 11, weight: store.filterMode == mode ? .semibold : .regular))
-                                .foregroundStyle(store.filterMode == mode ? .primary : .secondary)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 2.5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(store.filterMode == mode ? Color(nsColor: .controlBackgroundColor) : .clear)
-                                        .shadow(color: .black.opacity(store.filterMode == mode ? 0.08 : 0), radius: 1, y: 0.5)
-                                )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(2)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(0.07))
-                )
             }
 
             if store.isLoadingApps && store.apps.isEmpty {

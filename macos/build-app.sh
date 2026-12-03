@@ -79,5 +79,6 @@ if [ "$INSTALL" = 1 ]; then
   mkdir -p "$HOME/Applications"
   rm -rf "$HOME/Applications/$APP_NAME.app"
   cp -R "$APP_BUNDLE" "$HOME/Applications/$APP_NAME.app"
-  echo "✓ Installed to $HOME/Applications/$APP_NAME.app"
+  rm -rf "$APP_BUNDLE"
+  echo "✓ Installed to $HOME/Applications/$APP_NAME.app (removed duplicate build copy)"
 fi

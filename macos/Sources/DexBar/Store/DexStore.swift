@@ -3,11 +3,6 @@ import DexBarCore
 import Foundation
 import Observation
 
-public enum AppFilterMode: String, CaseIterable {
-    case user = "用户"
-    case all = "全部"
-}
-
 @MainActor
 @Observable
 public final class DexStore {
@@ -20,7 +15,6 @@ public final class DexStore {
     public var icons: [String: NSImage] = [:]
 
     public var searchText: String = ""
-    public var filterMode: AppFilterMode = .user
     public var settings: AppSettings
     public var isLoadingApps: Bool = false
     public var statusMessage: String?
@@ -203,16 +197,9 @@ public final class DexStore {
     }
 
     public var filteredApps: [PhoneApp] {
-        let base: [PhoneApp]
-        switch filterMode {
-        case .user:
-            base = apps.filter { !$0.isSystem }
-        case .all:
-            base = apps
-        }
         let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !q.isEmpty else { return base }
-        return base.filter { $0.matches(query: q) }
+        guard !q.isEmpty else { return apps }
+        return apps.filter { $0.matches(query: q) }
     }
 
     /// Background connection poll: only queries local `adb devices -l` (zero phone-side shell calls).
@@ -289,7 +276,12 @@ public final class DexStore {
         isLoadingApps = true
         defer { isLoadingApps = false }
 
-        let fetched = await adbService.fetchApps(serial: dev.serial, customNames: customNames)
+        let cachedLabels = await iconExtractor.cachedAppLabels()
+        let fetched = await adbService.fetchApps(
+            serial: dev.serial,
+            customNames: customNames,
+            cachedAppNames: cachedLabels
+        )
         self.apps = fetched
         self.lastLoadedSerial = dev.serial
 
@@ -812,10 +804,18 @@ public final class DexStore {
     }
 
     public func requestIconIfNeeded(for packageName: String) {
-        guard icons[packageName] == nil, let dev = device else { return }
+        guard let dev = device else { return }
+        let needsLabel = appNeedsExtractedLabel(packageName)
+        guard icons[packageName] == nil || needsLabel else { return }
         Task {
             await extractSingleIcon(serial: dev.serial, packageName: packageName, transport: dev.transport)
         }
+    }
+
+    private func appNeedsExtractedLabel(_ packageName: String) -> Bool {
+        guard let app = apps.first(where: { $0.packageName == packageName }) else { return false }
+        return app.englishName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && (app.customName?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
     }
 
     private func syncRunningState(exitedPackage: String, allowAutoSleep: Bool = true) {
@@ -870,13 +870,15 @@ public final class DexStore {
         guard dev.transport == .usb else { return }
 
         let pinned = pinnedPackages
-        let visibleUser = apps.filter { !$0.isSystem }.prefix(15).map(\.packageName)
+        let missingLabels = apps
+            .filter { $0.englishName.isEmpty && ($0.customName?.isEmpty ?? true) }
+            .map(\.packageName)
+        let visibleApps = apps.prefix(20).map(\.packageName)
 
         Task.detached(priority: .utility) { [weak self] in
-            for pkg in pinned {
-                await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
-            }
-            for pkg in visibleUser where !pinned.contains(pkg) {
+            var queued = Set<String>()
+            for pkg in pinned + missingLabels + visibleApps {
+                guard queued.insert(pkg).inserted else { continue }
                 await self?.extractSingleIcon(serial: dev.serial, packageName: pkg, transport: dev.transport)
             }
             await self?.refreshCacheStats()
@@ -884,13 +886,30 @@ public final class DexStore {
     }
 
     private func extractSingleIcon(serial: String, packageName: String, transport: DeviceTransport) async {
-        if icons[packageName] != nil { return }
-        if let url = await iconExtractor.extractIconIfNeeded(
+        let needsLabel = appNeedsExtractedLabel(packageName)
+        if icons[packageName] != nil && !needsLabel { return }
+        let result = await iconExtractor.extractIconAndLabelIfNeeded(
             serial: serial,
             packageName: packageName,
-            transport: transport
-        ), let img = NSImage(contentsOf: url) {
+            transport: transport,
+            needLabel: needsLabel
+        )
+        if let url = result.iconURL, icons[packageName] == nil, let img = NSImage(contentsOf: url) {
             icons[packageName] = img
+        }
+        if let label = result.label, !label.isEmpty,
+           let idx = apps.firstIndex(where: { $0.packageName == packageName }),
+           apps[idx].englishName.isEmpty {
+            let old = apps[idx]
+            apps[idx] = PhoneApp(
+                packageName: old.packageName,
+                englishName: label,
+                customName: old.customName,
+                isSystem: old.isSystem
+            )
+            apps.sort { lhs, rhs in
+                lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
+            }
         }
     }
 

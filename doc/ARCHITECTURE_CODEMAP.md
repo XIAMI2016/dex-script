@@ -17,7 +17,7 @@ flowchart TD
         Header["HeaderView.swift\n设备名 / USB-WiFi / 电量 / 文件传输 / Mirror / DeX / 设置入口"]
         Search["SearchBarView.swift\n搜索框"]
         Pinned["PinnedAppsView.swift\n常用 App 5 宫格（可隐藏）"]
-        List["AppListView.swift\n全部/用户应用列表"]
+        List["AppListView.swift\n全部可启动应用列表（仅含 Launcher 应用）"]
         Footer["FooterView.swift\nCJK / 息屏 / 关屏原生 Switch + 运行状态 + 退出"]
         Settings["SettingsView.swift\n独立双栏设置窗口（带搜索过滤）"]
         FileTransfer["FileTransferView.swift\n独立文件传输窗口（快捷目录 + 双向拖拽 + 实时队列）"]
@@ -71,7 +71,7 @@ flowchart TD
 | `Views/FileTransferView.swift` | 独立文件传输窗口：左侧常用快捷目录与存储容量条、顶部面包屑与操作栏、Mac ↔ 手机双向拖拽、右键文件管理与底部可折叠实时传输队列 |
 | `Views/SearchBarView.swift` | 应用搜索输入框，回车启动首个匹配应用 |
 | `Views/PinnedAppsView.swift` | 最多 5 个常用 App 快捷网格，支持右键竖屏/横屏/强制重启/停止/取消钉选（可在设置中隐藏） |
-| `Views/AppListView.swift` | 支持「用户 / 全部」筛选的应用列表，悬停提供横屏启动与钉选按钮 |
+| `Views/AppListView.swift` | 展示全部具备 Launcher 入口的应用列表，悬停提供横屏启动与钉选按钮 |
 | `Views/AppIconView.swift` | 应用图标渲染与首字母占位图 |
 | `Views/FooterView.swift` | 底部单行控制栏：CJK、息屏（系统真休眠）、关屏（物理灭屏）三枚原生 Switch，以及运行中数量菜单与退出按钮（各项均可由设置控制显示） |
 | `Views/SettingsView.swift` | 独立双栏设置窗口（带搜索过滤、自动隐藏空卡片、动态兼容非预设下拉值）：主页布局、监测与维护、画质与性能、窗口与电源行为 |

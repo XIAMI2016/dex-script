@@ -199,22 +199,36 @@ public final class AdbService {
         )
     }
 
-    public func fetchApps(serial: String, customNames: [String: String]) async -> [PhoneApp] {
+    public func fetchApps(
+        serial: String,
+        customNames: [String: String],
+        cachedAppNames: [String: String] = [:]
+    ) async -> [PhoneApp] {
         async let scrcpyList = ShellRunner.run(
             executable: tools.scrcpyPath,
             arguments: ["-s", serial, "--list-apps"],
             environment: ["ADB": tools.adbPath],
             timeout: 20
         )
-        async let userPkgs = shell(serial: serial, ["pm", "list", "packages", "-3"])
+        async let launcherActivities = shell(
+            serial: serial,
+            [
+                "cmd", "package", "query-activities", "--brief",
+                "--user", "0",
+                "-a", "android.intent.action.MAIN",
+                "-c", "android.intent.category.LAUNCHER"
+            ],
+            timeout: 8
+        )
 
         let listOut = await scrcpyList
-        let pmOut = await userPkgs
+        let launcherOut = await launcherActivities
 
         return Self.mergeAppLists(
             scrcpyListOutput: listOut.stdout + "\n" + listOut.stderr,
-            pmThirdPartyOutput: pmOut,
-            customNames: customNames
+            launcherOutput: launcherOut,
+            customNames: customNames,
+            cachedAppNames: cachedAppNames
         )
     }
 
@@ -448,12 +462,28 @@ public final class AdbService {
         return sections.mapValues { $0.joined(separator: "\n") }
     }
 
+    public static func parseLauncherPackages(_ output: String) -> Set<String> {
+        var result: Set<String> = []
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty, let slashIdx = line.firstIndex(of: "/") else { continue }
+            let pkg = String(line[..<slashIdx])
+            if looksLikePackage(pkg) {
+                result.insert(pkg)
+            }
+        }
+        return result
+    }
+
     public static func mergeAppLists(
         scrcpyListOutput: String,
-        pmThirdPartyOutput: String,
-        customNames: [String: String]
+        pmThirdPartyOutput: String = "",
+        launcherOutput: String = "",
+        customNames: [String: String],
+        cachedAppNames: [String: String] = [:]
     ) -> [PhoneApp] {
         var byPackage: [String: PhoneApp] = [:]
+        let launcherPackages = parseLauncherPackages(launcherOutput)
 
         // Parse scrcpy --list-apps output:
         //  * Camera                         com.sec.android.app.camera
@@ -472,7 +502,7 @@ public final class AdbService {
                     let custom = customNames[pkg] ?? ConfigBridge.builtInChineseNames[pkg]
                     byPackage[pkg] = PhoneApp(
                         packageName: pkg,
-                        englishName: name,
+                        englishName: name.isEmpty ? (cachedAppNames[pkg] ?? "") : name,
                         customName: custom,
                         isSystem: isSys
                     )
@@ -487,7 +517,7 @@ public final class AdbService {
                 let custom = customNames[pkg] ?? ConfigBridge.builtInChineseNames[pkg]
                 byPackage[pkg] = PhoneApp(
                     packageName: pkg,
-                    englishName: name,
+                    englishName: name.isEmpty ? (cachedAppNames[pkg] ?? "") : name,
                     customName: custom,
                     isSystem: isSys
                 )
@@ -499,20 +529,36 @@ public final class AdbService {
             }
         }
 
-        // Merge third-party packages from `pm list packages -3` (catches apps missed by --list-apps, e.g. WeChat).
-        for rawLine in pmThirdPartyOutput.components(separatedBy: .newlines) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("package:") else { continue }
-            let pkg = String(line.dropFirst("package:".count))
-            guard looksLikePackage(pkg) else { continue }
-            if byPackage[pkg] == nil {
+        if !launcherPackages.isEmpty {
+            // Keep only apps that have a real LAUNCHER activity in User 0.
+            byPackage = byPackage.filter { launcherPackages.contains($0.key) }
+
+            // Add launchable apps missed by `scrcpy --list-apps` (e.g. Samsung Deep Sleeping apps with enabled=4).
+            for pkg in launcherPackages where byPackage[pkg] == nil {
                 let custom = customNames[pkg] ?? ConfigBridge.builtInChineseNames[pkg]
                 byPackage[pkg] = PhoneApp(
                     packageName: pkg,
-                    englishName: "",
+                    englishName: cachedAppNames[pkg] ?? "",
                     customName: custom,
                     isSystem: false
                 )
+            }
+        } else {
+            // Legacy fallback when launcher query output is unavailable.
+            for rawLine in pmThirdPartyOutput.components(separatedBy: .newlines) {
+                let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard line.hasPrefix("package:") else { continue }
+                let pkg = String(line.dropFirst("package:".count))
+                guard looksLikePackage(pkg) else { continue }
+                if byPackage[pkg] == nil {
+                    let custom = customNames[pkg] ?? ConfigBridge.builtInChineseNames[pkg]
+                    byPackage[pkg] = PhoneApp(
+                        packageName: pkg,
+                        englishName: cachedAppNames[pkg] ?? "",
+                        customName: custom,
+                        isSystem: false
+                    )
+                }
             }
         }
 

@@ -641,4 +641,60 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(dexScriptArgs.contains("--shortcut-mod=lsuper,rsuper"))
         XCTAssertTrue(dexScriptArgs.contains("--no-clipboard-autosync"))
     }
+
+    func testLauncherFilteringAndAppNameResolution() {
+        let scrcpyOut = """
+         * Camera                         com.sec.android.app.camera
+         * Background Service             com.example.nolauncher
+         - Chrome                         com.android.chrome
+        """
+        let launcherOut = """
+        3 activities found:
+          Activity #0:
+            priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
+            com.sec.android.app.camera/.Camera
+          Activity #1:
+            priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
+            com.twitter.android/com.x.android.main.MainActivity
+          Activity #2:
+            priority=0 preferredOrder=0 match=0x108000 specificIndex=-1 isDefault=true
+            com.example.cachedapp/.MainActivity
+        """
+
+        let merged = AdbService.mergeAppLists(
+            scrcpyListOutput: scrcpyOut,
+            launcherOutput: launcherOut,
+            customNames: [:],
+            cachedAppNames: ["com.example.cachedapp": "Cached App"]
+        )
+        let byPkg = Dictionary(uniqueKeysWithValues: merged.map { ($0.packageName, $0) })
+
+        XCTAssertNil(byPkg["com.example.nolauncher"])
+        XCTAssertNil(byPkg["com.android.chrome"])
+        XCTAssertEqual(byPkg["com.sec.android.app.camera"]?.displayName, "Camera")
+        XCTAssertEqual(byPkg["com.twitter.android"]?.displayName, "X")
+        XCTAssertEqual(byPkg["com.example.cachedapp"]?.displayName, "Cached App")
+    }
+
+    func testSplitApkPathsAndVectorSvgPathParser() {
+        let pmPath = """
+        package:/data/app/~~abc/com.twitter.android-xyz/base.apk
+        package:/data/app/~~abc/com.twitter.android-xyz/split_config.arm64_v8a.apk
+        package:/data/app/~~abc/com.twitter.android-xyz/split_config.en.apk
+        package:/data/app/~~abc/com.twitter.android-xyz/split_config.xxhdpi.apk
+        package:/data/app/~~abc/com.twitter.android-xyz/split_config.xxxhdpi.apk
+        package:/data/app/~~abc/com.twitter.android-xyz/split_chrome.apk
+        """
+        let parsed = ApkIconExtractor.parseApkPaths(pmPath)
+        XCTAssertEqual(parsed?.base, "/data/app/~~abc/com.twitter.android-xyz/base.apk")
+        XCTAssertEqual(parsed?.splits, [
+            "/data/app/~~abc/com.twitter.android-xyz/split_config.xxxhdpi.apk",
+            "/data/app/~~abc/com.twitter.android-xyz/split_config.xxhdpi.apk",
+            "/data/app/~~abc/com.twitter.android-xyz/split_chrome.apk"
+        ])
+
+        let cgPath = ApkIconExtractor.buildCGPath(fromSvgPathData: "M10,10 L90,10 C95,10 95,20 90,20 A10,10 0 0,1 80,30 Z")
+        XCTAssertNotNil(cgPath)
+        XCTAssertFalse(cgPath?.isEmpty ?? true)
+    }
 }
