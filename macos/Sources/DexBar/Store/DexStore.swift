@@ -21,6 +21,8 @@ public final class DexStore {
     public var metrics: DeviceMetrics?
     public var isTogglingScreen: Bool = false
     public var isTogglingSleep: Bool = false
+    public var isForceLandscapeEnabled: Bool = false
+    public var isTogglingLandscape: Bool = false
     public var isSystemAwake: Bool = true
     public var isRefreshingMetrics: Bool = false
     public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
@@ -497,11 +499,40 @@ public final class DexStore {
 
     // MARK: - App & DeX Launch
 
-    public func launchApp(_ app: PhoneApp, landscape: Bool = false, forceRestart: Bool? = nil) {
+    public func setForceLandscape(_ enabled: Bool) {
+        guard !isTogglingLandscape else { return }
+        isForceLandscapeEnabled = enabled
+        guard device != nil else { return }
+
+        let targets = launcher.activeAppSessions().filter { $0.isLandscape != enabled }
+        guard !targets.isEmpty else { return }
+
+        isTogglingLandscape = true
+        for session in targets {
+            launchApp(
+                session.app,
+                landscape: enabled,
+                forceRestart: false,
+                replaceRunning: true
+            )
+        }
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 450_000_000)
+            self?.isTogglingLandscape = false
+        }
+    }
+
+    public func launchApp(
+        _ app: PhoneApp,
+        landscape: Bool? = nil,
+        forceRestart: Bool? = nil,
+        replaceRunning: Bool = false
+    ) {
         guard let dev = device else {
             showTransientStatus("未检测到已连接的手机")
             return
         }
+        let effectiveLandscape = landscape ?? isForceLandscapeEnabled
 
         Task { [weak self] in
             guard let self else { return }
@@ -520,14 +551,16 @@ public final class DexStore {
             if locked {
                 await self.ensurePhysicalScreen(serial: serial, on: true)
             }
+            let existingVirtualDisplayIDs = await self.adbService.fetchScrcpyVirtualDisplayIDs(serial: serial)
 
             do {
                 let launchedNew = try self.launcher.launchApp(
                     device: dev,
                     app: app,
                     settings: self.settings,
-                    landscape: landscape,
+                    landscape: effectiveLandscape,
                     forceRestart: forceRestart,
+                    replaceRunning: replaceRunning,
                     noPowerOn: !locked,
                     iconPngURL: existingIconURL
                 ) { [weak self] pkg, shouldDestroyOnPhone in
@@ -543,6 +576,12 @@ public final class DexStore {
                     self.runningPackages.insert(app.packageName)
                     self.runningCount = self.launcher.runningCount()
                     self.refreshCacheStats()
+                    self.scheduleVirtualDisplayOrientationPolicy(
+                        serial: serial,
+                        packageName: app.packageName,
+                        existingDisplayIDs: existingVirtualDisplayIDs,
+                        forceLandscape: effectiveLandscape
+                    )
                     if locked {
                         self.showTransientStatus("请先解锁手机（锁屏下禁用剪贴板），解锁后自动关屏")
                     }
@@ -553,6 +592,34 @@ public final class DexStore {
                 }
             } catch {
                 self.showTransientStatus("启动失败：\(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func scheduleVirtualDisplayOrientationPolicy(
+        serial: String,
+        packageName: String,
+        existingDisplayIDs: Set<Int>,
+        forceLandscape: Bool
+    ) {
+        Task { [weak self] in
+            guard let self else { return }
+            for _ in 0..<16 { // up to ~4s while scrcpy creates the virtual display
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                if Task.isCancelled { return }
+                guard self.device?.serial == serial, self.launcher.isRunning(packageName) else { return }
+                let currentIDs = await self.adbService.fetchScrcpyVirtualDisplayIDs(serial: serial)
+                let newIDs = currentIDs.subtracting(existingDisplayIDs)
+                if !newIDs.isEmpty {
+                    for displayID in newIDs.sorted() {
+                        if forceLandscape {
+                            await self.adbService.lockVirtualDisplayLandscape(serial: serial, displayID: displayID)
+                        } else {
+                            await self.adbService.enableAutoRotationOnVirtualDisplay(serial: serial, displayID: displayID)
+                        }
+                    }
+                    return
+                }
             }
         }
     }

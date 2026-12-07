@@ -2,6 +2,18 @@ import AppKit
 import CoreGraphics
 import Foundation
 
+public struct RunningAppSession: Equatable, Sendable {
+    public let pid: Int32
+    public let app: PhoneApp
+    public let isLandscape: Bool
+
+    public init(pid: Int32, app: PhoneApp, isLandscape: Bool) {
+        self.pid = pid
+        self.app = app
+        self.isLandscape = isLandscape
+    }
+}
+
 public final class ScrcpyLauncher {
     public static let dexSessionKey = "__dex_full_session__"
     public static let mirrorSessionKey = "__dex_mirror_session__"
@@ -9,6 +21,7 @@ public final class ScrcpyLauncher {
     public let tools: DexToolPaths
     private let lock = NSLock()
     private var runningProcesses: [String: [Process]] = [:]
+    private var processSessions: [ObjectIdentifier: RunningAppSession] = [:]
     private var suppressedForceStopIDs: Set<ObjectIdentifier> = []
 
     public init(tools: DexToolPaths) {
@@ -305,22 +318,23 @@ public final class ScrcpyLauncher {
 
     /// Launches a single app window. Returns `true` if a new process was started, `false` if an existing window was brought to front.
     /// `onExit` receives `(packageName, shouldDestroyOnPhone)` where `shouldDestroyOnPhone` is `true` only when no instances remain
-    /// and the exit was not caused by an explicit force-restart replacement.
+    /// and the exit was not caused by an explicit force-restart or orientation-switch replacement.
     public func launchApp(
         device: PhoneDevice,
         app: PhoneApp,
         settings: AppSettings,
         landscape: Bool = false,
         forceRestart: Bool? = nil,
+        replaceRunning: Bool = false,
         noPowerOn: Bool = false,
         iconPngURL: URL? = nil,
         onExit: @escaping @Sendable (_ packageName: String, _ shouldDestroyOnPhone: Bool) -> Void
     ) throws -> Bool {
-        if settings.singleInstance && forceRestart != true && activateRunningApp(app.packageName) {
+        if settings.singleInstance && !replaceRunning && forceRestart != true && activateRunningApp(app.packageName) {
             return false
         }
-        if forceRestart == true {
-            stopApp(app.packageName, suppressForceStop: true)
+        if replaceRunning || forceRestart == true {
+            detachAndTerminateApp(app.packageName)
         }
 
         // Only the first active mirrored window forwards audio to avoid spawning duplicate
@@ -380,7 +394,12 @@ public final class ScrcpyLauncher {
         }
 
         try process.run()
-        addProcess(process, for: pkg)
+        let session = RunningAppSession(
+            pid: process.processIdentifier,
+            app: app,
+            isLandscape: landscape
+        )
+        addProcess(process, for: pkg, session: session)
         Self.bringProcessToFrontWhenReady(process)
         return true
     }
@@ -576,6 +595,24 @@ public final class ScrcpyLauncher {
         return runningProcesses.values.reduce(0) { $0 + $1.count }
     }
 
+    /// Returns currently running single-app sessions (excluding full DeX and Mirror).
+    public func activeAppSessions() -> [RunningAppSession] {
+        lock.lock()
+        defer { lock.unlock() }
+        var result: [RunningAppSession] = []
+        for (pkg, procs) in runningProcesses {
+            if pkg == Self.dexSessionKey || pkg == Self.mirrorSessionKey {
+                continue
+            }
+            for proc in procs where proc.isRunning {
+                if let session = processSessions[ObjectIdentifier(proc)] {
+                    result.append(session)
+                }
+            }
+        }
+        return result
+    }
+
     /// Returns `true` if `app` belongs to one of DexBar's mirrored phone windows
     /// (per-app wrapper bundle, direct `scrcpy` window, Mirror, or `bin/dex` child `scrcpy`).
     public func isPhoneWindowApp(_ app: NSRunningApplication) -> Bool {
@@ -624,9 +661,26 @@ public final class ScrcpyLauncher {
         }
     }
 
-    private func addProcess(_ proc: Process, for pkg: String) {
+    private func detachAndTerminateApp(_ packageName: String) {
+        lock.lock()
+        let procs = runningProcesses.removeValue(forKey: packageName) ?? []
+        for proc in procs {
+            let id = ObjectIdentifier(proc)
+            suppressedForceStopIDs.insert(id)
+            processSessions.removeValue(forKey: id)
+        }
+        lock.unlock()
+        for proc in procs where proc.isRunning {
+            proc.terminate()
+        }
+    }
+
+    private func addProcess(_ proc: Process, for pkg: String, session: RunningAppSession? = nil) {
         lock.lock()
         runningProcesses[pkg, default: []].append(proc)
+        if let session {
+            processSessions[ObjectIdentifier(proc)] = session
+        }
         lock.unlock()
     }
 
@@ -637,6 +691,7 @@ public final class ScrcpyLauncher {
         defer { lock.unlock() }
         let id = ObjectIdentifier(proc)
         let suppressed = suppressedForceStopIDs.remove(id) != nil
+        processSessions.removeValue(forKey: id)
         runningProcesses[pkg]?.removeAll { $0 === proc }
         let remaining = runningProcesses[pkg]?.count ?? 0
         if remaining == 0 {

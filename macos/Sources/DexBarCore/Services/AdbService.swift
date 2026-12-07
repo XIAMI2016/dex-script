@@ -232,6 +232,35 @@ public final class AdbService {
         )
     }
 
+    public func fetchScrcpyVirtualDisplayIDs(serial: String) async -> Set<Int> {
+        let out = await shell(
+            serial: serial,
+            ["dumpsys display | grep 'DisplayViewport{type=VIRTUAL'"],
+            timeout: 4
+        )
+        return Self.parseScrcpyVirtualDisplayIDs(out)
+    }
+
+    public func lockVirtualDisplayLandscape(serial: String, displayID: Int) async {
+        guard displayID > 0 else { return }
+        let script = """
+        wm set-ignore-orientation-request -d \(displayID) true; \
+        wm fixed-to-user-rotation -d \(displayID) enabled; \
+        wm user-rotation -d \(displayID) lock 0
+        """
+        _ = await shell(serial: serial, [script], timeout: 4)
+    }
+
+    public func enableAutoRotationOnVirtualDisplay(serial: String, displayID: Int) async {
+        guard displayID > 0 else { return }
+        let script = """
+        wm set-ignore-orientation-request -d \(displayID) false; \
+        wm fixed-to-user-rotation -d \(displayID) disabled; \
+        wm user-rotation -d \(displayID) free
+        """
+        _ = await shell(serial: serial, [script], timeout: 4)
+    }
+
     public func shell(serial: String, _ args: [String], timeout: TimeInterval = 6) async -> String {
         let res = await ShellRunner.run(
             executable: tools.adbPath,
@@ -242,6 +271,24 @@ public final class AdbService {
     }
 
     // MARK: - Pure Parsers (unit-testable)
+
+    /// Extracts Android virtual display IDs owned by `scrcpy` from `dumpsys display` viewport lines.
+    public static func parseScrcpyVirtualDisplayIDs(_ output: String) -> Set<Int> {
+        var ids: Set<Int> = []
+        let pattern = #"DisplayViewport\{type=VIRTUAL[^}]*displayId=(\d+)[^}]*uniqueId='[^']*scrcpy[^']*'"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return ids }
+        let nsRange = NSRange(output.startIndex..., in: output)
+        for match in regex.matches(in: output, range: nsRange) {
+            guard match.numberOfRanges >= 2,
+                  let range = Range(match.range(at: 1), in: output),
+                  let id = Int(output[range]),
+                  id > 0 else {
+                continue
+            }
+            ids.insert(id)
+        }
+        return ids
+    }
 
     public static func parsePreferredDevice(_ output: String) -> (String, DeviceTransport)? {
         var firstUSB: String?

@@ -19,6 +19,7 @@ struct PinnedAppsView: View {
                         icon: store.icons[app.packageName],
                         isRunning: store.runningPackages.contains(app.packageName),
                         onLaunch: { store.launchApp(app) },
+                        onLaunchPortrait: { store.launchApp(app, landscape: false) },
                         onLaunchLandscape: { store.launchApp(app, landscape: true) },
                         onLaunchRestart: { store.launchApp(app, forceRestart: true) },
                         onStop: { store.stopApp(app.packageName) },
@@ -38,6 +39,7 @@ private struct PinnedAppTile: View {
     let icon: NSImage?
     let isRunning: Bool
     let onLaunch: () -> Void
+    let onLaunchPortrait: () -> Void
     let onLaunchLandscape: () -> Void
     let onLaunchRestart: () -> Void
     let onStop: () -> Void
@@ -81,7 +83,7 @@ private struct PinnedAppTile: View {
         .buttonStyle(.plain)
         .onHover { isHovered = $0 }
         .contextMenu {
-            Button("竖屏打开") { onLaunch() }
+            Button("竖屏打开") { onLaunchPortrait() }
             Button("横屏打开") { onLaunchLandscape() }
             Button("强制重启打开") { onLaunchRestart() }
             if isRunning {

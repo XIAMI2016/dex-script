@@ -697,4 +697,66 @@ final class DexBarTests: XCTestCase {
         XCTAssertNotNil(cgPath)
         XCTAssertFalse(cgPath?.isEmpty ?? true)
     }
+
+    func testHomeLayoutShowLandscapeToggleDefaultsAndPersistence() throws {
+        // Legacy JSON without showLandscapeToggle should default to true
+        let legacyJSON = """
+        {"showPerformanceStrip":true,"showCpu":true,"showMemory":true,"showTemperature":true,"showSleepToggle":true,"showScreenPowerButton":true,"showPinnedApps":true}
+        """.data(using: .utf8)!
+        let decodedLegacy = try JSONDecoder().decode(HomeLayoutSettings.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.showLandscapeToggle)
+
+        // Explicit false should round-trip cleanly
+        var custom = HomeLayoutSettings()
+        custom.showLandscapeToggle = false
+        let encoded = try JSONEncoder().encode(custom)
+        let decodedCustom = try JSONDecoder().decode(HomeLayoutSettings.self, from: encoded)
+        XCTAssertFalse(decodedCustom.showLandscapeToggle)
+    }
+
+    func testScrcpyLauncherOrientationToggleArguments() {
+        let app = PhoneApp(packageName: "tv.danmaku.bili", englishName: "Bilibili", customName: "哔哩哔哩")
+        let settings = AppSettings(
+            dpi: 560,
+            restartOnLaunch: true,
+            performancePreset: .balanced,
+            landscapeResolution: .fhd1080
+        )
+
+        let landscapeArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: settings,
+            landscape: true,
+            forceRestart: false,
+            transport: .usb,
+            noPowerOn: true
+        )
+        XCTAssertTrue(landscapeArgs.contains("--new-display=1920x1080/240"))
+        XCTAssertTrue(landscapeArgs.contains("--start-app=tv.danmaku.bili"))
+        XCTAssertFalse(landscapeArgs.contains("--start-app=+tv.danmaku.bili"))
+        XCTAssertFalse(landscapeArgs.contains(where: { $0.hasPrefix("--max-size=") }))
+
+        let portraitArgs = ScrcpyLauncher.buildAppArguments(
+            serial: "R5CX1234567",
+            app: app,
+            settings: settings,
+            landscape: false,
+            forceRestart: false,
+            transport: .usb,
+            noPowerOn: true
+        )
+        XCTAssertTrue(portraitArgs.contains("--new-display=/560"))
+        XCTAssertTrue(portraitArgs.contains("--max-size=1600"))
+        XCTAssertTrue(portraitArgs.contains("--start-app=tv.danmaku.bili"))
+        XCTAssertFalse(portraitArgs.contains("--start-app=+tv.danmaku.bili"))
+    }
+
+    func testParseScrcpyVirtualDisplayIDs() {
+        let output = """
+          mViewports=[DisplayViewport{type=INTERNAL, valid=true, isActive=true, displayId=0, uniqueId='local:4630946662957460867'}, DisplayViewport{type=VIRTUAL, valid=true, isActive=true, displayId=16, uniqueId='virtual:com.android.shell,2000,scrcpy,9', orientation=3}, DisplayViewport{type=VIRTUAL, valid=true, isActive=true, displayId=19, uniqueId='virtual:com.android.shell,2000,scrcpy,10', orientation=0}, DisplayViewport{type=VIRTUAL, valid=true, isActive=true, displayId=21, uniqueId='virtual:com.other.app,1000,cast,1'}]
+        """
+        let ids = AdbService.parseScrcpyVirtualDisplayIDs(output)
+        XCTAssertEqual(ids, [16, 19])
+    }
 }

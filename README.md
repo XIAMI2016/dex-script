@@ -142,11 +142,11 @@ For macOS 14+, [`macos/`](macos/) provides **DexBar**, a native SwiftUI menu bar
 
 - **Quick Launch & Dock Integration**: Displays connected phone model, USB/Wi-Fi badge, battery level, a pinned 5-app grid, and User/All app search. Supports **single-instance** window activation (clicking an already-open app brings it to the front), automatic `am force-stop` when closing the last window, and per-app macOS `.app` wrappers with real app icons + a bottom-right **phone badge** in the Dock and `Cmd+Tab`.
 - **Mirror & Full DeX**: One-click **Mirror** (`macbook.and.iphone`) and **Full DeX** (`display`) buttons in the top-right header.
-- **Smart Screen Power & Low-Power Monitoring**:
-  - Native footer switches for **CJK** input, **Sleep** (`KEYCODE_SLEEP`), and **Screen Off** (physical display power via control-only `scrcpy-server`, equivalent to `Cmd+O`).
+- **Smart Screen Power, Orientation & Low-Power Monitoring**:
+  - Native footer switches for **Sleep** (`KEYCODE_SLEEP`), **Screen Off** (physical display power via control-only `scrcpy-server`, equivalent to `Cmd+O`), and **Force Landscape** (off by default for auto-rotation following app requests; when enabled, launches and seamlessly switches open single-app windows to forced landscape while locking the virtual display orientation).
   - Automatic power policy: single-app sessions turn off the physical screen while staying awake; Full DeX keeps the screen on until unlocked and then turns off the physical screen; Mirror always keeps the screen on; closing all running sessions automatically sleeps the phone.
   - Background polling checks only local `adb devices -l` every 10s (zero phone-side shell calls when idle), and the top performance strip (`CPU / RAM / Temp`) supports `Manual / 2s / 5s / 10s / 20s / 30s` intervals with a manual refresh button.
-- **Standalone Settings Window**: Two-column Settings window with live search filtering for **Home Layout** (toggle performance strip, CPU/RAM/Temp, CJK, Sleep, Screen Off, Pinned grid), **Quality & Performance** presets (`Power Saver` / `Balanced` / `Smooth` / `Custom`, FPS, USB/Wi-Fi bitrate, DPI, resolutions, mute audio), **Window & Power** behaviors, and **Cache Management**.
+- **Standalone Settings Window**: Two-column Settings window with live search filtering for **Home Layout** (toggle performance strip, CPU/RAM/Temp, Sleep, Screen Off, Landscape, Pinned grid), **Quality & Performance** presets (`Power Saver` / `Balanced` / `Smooth` / `Custom`, FPS, USB/Wi-Fi bitrate, DPI, resolutions, mute audio), **Window & Power** behaviors, and **Cache Management**.
 
 ```bash
 cd macos

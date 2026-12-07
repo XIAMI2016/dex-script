@@ -50,6 +50,7 @@ struct AppListView: View {
                                 isPinned: store.isPinned(app.packageName),
                                 isRunning: store.runningPackages.contains(app.packageName),
                                 onLaunch: { store.launchApp(app) },
+                                onLaunchPortrait: { store.launchApp(app, landscape: false) },
                                 onLaunchLandscape: { store.launchApp(app, landscape: true) },
                                 onTogglePin: { store.togglePin(app.packageName) },
                                 onStop: { store.stopApp(app.packageName) }
@@ -75,6 +76,7 @@ private struct AppListRow: View {
     let isPinned: Bool
     let isRunning: Bool
     let onLaunch: () -> Void
+    let onLaunchPortrait: () -> Void
     let onLaunchLandscape: () -> Void
     let onTogglePin: () -> Void
     let onStop: () -> Void
@@ -142,7 +144,7 @@ private struct AppListRow: View {
         .onTapGesture(perform: onLaunch)
         .onHover { isHovered = $0 }
         .contextMenu {
-            Button("竖屏打开") { onLaunch() }
+            Button("竖屏打开") { onLaunchPortrait() }
             Button("横屏打开") { onLaunchLandscape() }
             if isRunning {
                 Divider()

@@ -29,6 +29,7 @@ struct SettingsView: View {
         matches("显示温度", "性能监控条", "温度") ||
         matches("显示「息屏」开关", "息屏", "休眠") ||
         matches("显示「关屏」开关", "关屏", "亮屏") ||
+        matches("显示「横屏」开关", "横屏", "旋转", "强制横屏") ||
         matches("应用区", "常用 App", "宫格")
     }
 
@@ -186,7 +187,8 @@ struct SettingsView: View {
                 .opacity(store.settings.homeLayout.showPerformanceStrip ? 1.0 : 0.45)
 
                 if matches("显示「息屏」开关", "息屏", "休眠") ||
-                   matches("显示「关屏」开关", "关屏", "亮屏") {
+                   matches("显示「关屏」开关", "关屏", "亮屏") ||
+                   matches("显示「横屏」开关", "横屏", "旋转", "强制横屏") {
                     SettingsSubheader("底部快捷控制")
                 }
 
@@ -206,6 +208,16 @@ struct SettingsView: View {
                         isOn: Binding(
                             get: { store.settings.homeLayout.showScreenPowerButton },
                             set: { v in store.updateSettings { $0.homeLayout.showScreenPowerButton = v } }
+                        )
+                    )
+                }
+
+                if matches("显示「横屏」开关", "横屏", "旋转", "强制横屏") {
+                    SettingsToggleRow(
+                        title: "显示「横屏」开关",
+                        isOn: Binding(
+                            get: { store.settings.homeLayout.showLandscapeToggle },
+                            set: { v in store.updateSettings { $0.homeLayout.showLandscapeToggle = v } }
                         )
                     )
                 }
