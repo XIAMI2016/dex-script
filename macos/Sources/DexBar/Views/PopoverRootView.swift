@@ -66,7 +66,7 @@ struct PopoverRootView: View {
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
         }
-        .frame(width: 356, height: 536)
+        .frame(width: 356, height: 600)
         .background(.ultraThinMaterial)
         .onAppear {
             store.setPopoverVisible(true)

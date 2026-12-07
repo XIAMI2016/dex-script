@@ -8,11 +8,17 @@ struct PinnedAppsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("常用 App")
-                .font(.system(size: 11.5, weight: .medium))
-                .foregroundStyle(.secondary)
+            HStack {
+                Text("常用 App")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("\(store.pinnedApps.count)/\(store.maxPinnedCount)")
+                    .font(.system(size: 10.5).monospacedDigit())
+                    .foregroundStyle(.tertiary)
+            }
 
-            LazyVGrid(columns: columns, spacing: 8) {
+            LazyVGrid(columns: columns, spacing: 6) {
                 ForEach(store.pinnedApps) { app in
                     PinnedAppTile(
                         app: app,
@@ -49,9 +55,9 @@ private struct PinnedAppTile: View {
 
     var body: some View {
         Button(action: onLaunch) {
-            VStack(spacing: 5) {
+            VStack(spacing: 4) {
                 ZStack(alignment: .topTrailing) {
-                    AppIconView(app: app, image: icon, size: 46, cornerRadius: 11)
+                    AppIconView(app: app, image: icon, size: 42, cornerRadius: 10)
                         .scaleEffect(isHovered ? 1.04 : 1.0)
                         .animation(.easeOut(duration: 0.12), value: isHovered)
 
@@ -74,7 +80,7 @@ private struct PinnedAppTile: View {
                     .truncationMode(.tail)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 4)
+            .padding(.vertical, 3)
             .background(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Color.primary.opacity(isHovered ? 0.06 : 0))

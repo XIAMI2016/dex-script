@@ -759,4 +759,19 @@ final class DexBarTests: XCTestCase {
         let ids = AdbService.parseScrcpyVirtualDisplayIDs(output)
         XCTAssertEqual(ids, [16, 19])
     }
+
+    func testPinnedAppsMaxCountAndTenItemPersistence() {
+        XCTAssertEqual(GuiState.maxPinnedCount, 10)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-pinned-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let tenPackages = (1...10).map { "com.example.app\($0)" }
+        let bridge = ConfigBridge(configDir: tmp)
+        bridge.saveGuiState(GuiState(pinnedPackages: tenPackages, customNames: [:]))
+
+        let loaded = bridge.loadGuiState()
+        XCTAssertEqual(loaded.pinnedPackages.count, 10)
+        XCTAssertEqual(loaded.pinnedPackages, tenPackages)
+    }
 }

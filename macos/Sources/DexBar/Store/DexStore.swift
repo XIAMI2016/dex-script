@@ -27,7 +27,7 @@ public final class DexStore {
     public var isRefreshingMetrics: Bool = false
     public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
 
-    public let maxPinnedCount = 5
+    public let maxPinnedCount = GuiState.maxPinnedCount
     public let fileTransferStore: FileTransferStore
 
     public var isSystemAsleep: Bool {
@@ -288,6 +288,7 @@ public final class DexStore {
         self.lastLoadedSerial = dev.serial
 
         if pinnedPackages.isEmpty {
+            let defaultSeedCount = 5
             let preferredDefaults = [
                 "com.tencent.mm",
                 "tv.danmaku.bili",
@@ -298,15 +299,15 @@ public final class DexStore {
             ]
             let installedSet = Set(fetched.map(\.packageName))
             var seeded = preferredDefaults.filter { installedSet.contains($0) }
-            if seeded.count < 5 {
+            if seeded.count < defaultSeedCount {
                 let extra = fetched
                     .filter { !$0.isSystem && !seeded.contains($0.packageName) }
-                    .prefix(5 - seeded.count)
+                    .prefix(defaultSeedCount - seeded.count)
                     .map(\.packageName)
                 seeded.append(contentsOf: extra)
             }
             if !seeded.isEmpty {
-                pinnedPackages = Array(seeded.prefix(maxPinnedCount))
+                pinnedPackages = Array(seeded.prefix(min(defaultSeedCount, maxPinnedCount)))
                 persistGuiState()
             }
         }

@@ -138,9 +138,9 @@ windows in parallel.
 
 ### DexBar (macOS Menu Bar App)
 
-For macOS 14+, [`macos/`](macos/) provides **DexBar**, a native SwiftUI menu bar companion app (`356×536` popover + standalone Settings window) built around low-power daily use:
+For macOS 14+, [`macos/`](macos/) provides **DexBar**, a native SwiftUI menu bar companion app (`356×600` popover + standalone Settings window) built around low-power daily use:
 
-- **Quick Launch & Dock Integration**: Displays connected phone model, USB/Wi-Fi badge, battery level, a pinned 5-app grid, and User/All app search. Supports **single-instance** window activation (clicking an already-open app brings it to the front), automatic `am force-stop` when closing the last window, and per-app macOS `.app` wrappers with real app icons + a bottom-right **phone badge** in the Dock and `Cmd+Tab`.
+- **Quick Launch & Dock Integration**: Displays connected phone model, USB/Wi-Fi badge, battery level, a pinned 10-app (5×2) grid, and User/All app search. Supports **single-instance** window activation (clicking an already-open app brings it to the front), automatic `am force-stop` when closing the last window, and per-app macOS `.app` wrappers with real app icons + a bottom-right **phone badge** in the Dock and `Cmd+Tab`.
 - **Mirror & Full DeX**: One-click **Mirror** (`macbook.and.iphone`) and **Full DeX** (`display`) buttons in the top-right header.
 - **Smart Screen Power, Orientation & Low-Power Monitoring**:
   - Native footer switches for **Sleep** (`KEYCODE_SLEEP`), **Screen Off** (physical display power via control-only `scrcpy-server`, equivalent to `Cmd+O`), and **Force Landscape** (off by default for auto-rotation following app requests; when enabled, launches and seamlessly switches open single-app windows to forced landscape while locking the virtual display orientation).

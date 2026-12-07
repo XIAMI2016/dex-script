@@ -273,6 +273,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
 }
 
 public struct GuiState: Codable, Equatable, Sendable {
+    public static let maxPinnedCount = 10
+
     public var pinnedPackages: [String]
     public var customNames: [String: String]
     public var settings: AppSettings?

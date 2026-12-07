@@ -13,10 +13,10 @@
 flowchart TD
     subgraph App["DexBar (Executable / SwiftUI UI)"]
         AppEntry["DexBarApp.swift\nMenuBarExtra 入口 + 设置/文件传输独立窗口"]
-        Popover["PopoverRootView.swift\n主弹窗布局 (356x536，顶部可配置性能监控条 + 手动刷新)"]
+        Popover["PopoverRootView.swift\n主弹窗布局 (356x600，顶部可配置性能监控条 + 手动刷新)"]
         Header["HeaderView.swift\n设备名 / USB-WiFi / 电量 / 文件传输 / Mirror / DeX / 设置入口"]
         Search["SearchBarView.swift\n搜索框"]
-        Pinned["PinnedAppsView.swift\n常用 App 5 宫格（可隐藏）"]
+        Pinned["PinnedAppsView.swift\n常用 App 10 宫格（5×2 两行，可隐藏）"]
         List["AppListView.swift\n全部可启动应用列表（仅含 Launcher 应用）"]
         Footer["FooterView.swift\n息屏 / 关屏 / 横屏原生 Switch + 运行状态 + 退出"]
         Settings["SettingsView.swift\n独立双栏设置窗口（带搜索过滤）"]
@@ -66,11 +66,11 @@ flowchart TD
 | `DexBarApp.swift` | `@main` 入口，创建 `MenuBarExtra(.window)`、菜单栏连接状态小绿点图标以及独立 `Window("设置", id: "settings")` 与 `Window("文件传输", id: "file-transfer")` |
 | `Store/DexStore.swift` | 全局唯一状态源（`@MainActor @Observable`）：10s 本地 `adb devices -l` 零手机开销连接探测、弹窗可见时按配置间隔（手动/2/5/10/20/30s）采样、息屏/物理关屏/全局强制横屏（默认自动跟随旋转）控制、单实例唤起与关闭窗口 `am force-stop` 生命周期管理、缓存统计与清理，并持有并同步 `FileTransferStore` |
 | `Store/FileTransferStore.swift` | 文件传输独立状态源（`@MainActor @Observable`）：目录浏览与前进/后退栈、搜索与排序、串行传输队列调度（上传/下载/取消/重试）、拖出导出临时拉取与设备断连清理 |
-| `Views/PopoverRootView.swift` | 弹窗根视图（上下等宽 `356 × 536`），顶部内置可配置性能监控条（含手动刷新按钮），负责 `onAppear/onDisappear` 触发 `store.setPopoverVisible(...)` |
+| `Views/PopoverRootView.swift` | 弹窗根视图（上下等宽 `356 × 600`），顶部内置可配置性能监控条（含手动刷新按钮），负责 `onAppear/onDisappear` 触发 `store.setPopoverVisible(...)` |
 | `Views/HeaderView.swift` | 顶部栏：手机型号、USB/Wi-Fi 徽章、电量、文件传输 / Mirror / 完整 DeX / 重新检测按钮、打开独立设置窗口齿轮按钮 |
 | `Views/FileTransferView.swift` | 独立文件传输窗口：左侧常用快捷目录与存储容量条、顶部面包屑与操作栏、Mac ↔ 手机双向拖拽、右键文件管理与底部可折叠实时传输队列 |
 | `Views/SearchBarView.swift` | 应用搜索输入框，回车启动首个匹配应用 |
-| `Views/PinnedAppsView.swift` | 最多 5 个常用 App 快捷网格，支持右键竖屏/横屏/强制重启/停止/取消钉选（可在设置中隐藏） |
+| `Views/PinnedAppsView.swift` | 最多 10 个常用 App 快捷网格（5×2 两行），支持右键竖屏/横屏/强制重启/停止/取消钉选（可在设置中隐藏） |
 | `Views/AppListView.swift` | 展示全部具备 Launcher 入口的应用列表，悬停提供横屏启动与钉选按钮 |
 | `Views/AppIconView.swift` | 应用图标渲染与首字母占位图 |
 | `Views/FooterView.swift` | 底部单行控制栏：息屏（系统真休眠）、关屏（物理灭屏）、横屏（全局强制横屏，默认关闭即自动跟随旋转）三枚原生 Switch，以及运行中数量菜单与退出按钮（各项均可由设置控制显示） |
@@ -98,7 +98,7 @@ flowchart TD
 ### `Tests/DexBarTests/`
 | 文件 | 职责 |
 | --- | --- |
-| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、虚拟屏 ID 解析、APK 图标排序、配置与设置持久化（含底部「横屏」开关布局显隐）、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/状态解析、跨端剪贴板防回环与性能指标解析（共 29 项测试） |
+| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、虚拟屏 ID 解析、APK 图标排序、配置与设置持久化（含底部「横屏」开关布局显隐）、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/状态解析、跨端剪贴板防回环与性能指标解析（共 30 项测试） |
 
 ---
 

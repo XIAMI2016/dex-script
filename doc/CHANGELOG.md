@@ -1,5 +1,18 @@
 # DexBar (macOS) 修改记录
 
+## 2026-12-07 — 常用 App 扩展至 10 个（5×2 两行宫格）
+
+### 主要改动
+1. **常用 App 上限提升至 10 个**
+   - 在 `GuiState` 中集中定义 `maxPinnedCount = 10`，`DexStore` 复用该常量用于配置读取与钉选上限校验，首次空列表初始化保持默认填充 5 个（1 满行）。
+2. **5×2 两行宫格与主弹窗高度适配**
+   - `PinnedAppsView` 保持 5 列 `LazyVGrid`，支持最多 10 个常用 App 自动排成两行；标题栏右侧新增 `x/10` 计数提示，微调图标尺寸（`46 → 42pt`）与行距（`8 → 6pt`）。
+   - `PopoverRootView` 主弹窗高度由 `536` 调整为 `600`（宽 `356` 不变），保障两行展示时下方「全部应用」列表的可视高度。
+3. **测试与文档**
+   - 新增 `testPinnedAppsMaxCountAndTenItemPersistence` 单元测试（共 30 项测试全部通过），并同步更新 `README.md` 与 `doc/ARCHITECTURE_CODEMAP.md`。
+
+---
+
 ## 2026-11-26（二）— 独立设置窗口、低功耗降温优化、单实例与程序坞真实图标
 
 ### 主要改动
