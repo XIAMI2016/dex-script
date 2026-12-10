@@ -774,4 +774,44 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(loaded.pinnedPackages.count, 10)
         XCTAssertEqual(loaded.pinnedPackages, tenPackages)
     }
+
+    func testParseAndRestorePhoneRotationState() {
+        let lockedPortrait = """
+        ---ACCEL---
+        0
+        ---USER---
+        0
+        """
+        let stateLocked = AdbService.parsePhoneRotationState(lockedPortrait)
+        XCTAssertEqual(stateLocked, PhoneRotationState(accelerometerRotation: 0, userRotation: 0))
+        XCTAssertTrue(stateLocked.hasAnyValue)
+        XCTAssertEqual(
+            AdbService.buildRestorePhoneRotationScript(stateLocked),
+            "settings put system user_rotation 0; settings put system accelerometer_rotation 0"
+        )
+
+        let autoRotateOn = """
+        ---ACCEL---
+        1
+        ---USER---
+        null
+        """
+        let stateAuto = AdbService.parsePhoneRotationState(autoRotateOn)
+        XCTAssertEqual(stateAuto, PhoneRotationState(accelerometerRotation: 1, userRotation: nil))
+        XCTAssertEqual(
+            AdbService.buildRestorePhoneRotationScript(stateAuto),
+            "settings put system accelerometer_rotation 1"
+        )
+
+        let invalidOutput = """
+        ---ACCEL---
+        null
+        ---USER---
+        99
+        """
+        let stateInvalid = AdbService.parsePhoneRotationState(invalidOutput)
+        XCTAssertEqual(stateInvalid, PhoneRotationState(accelerometerRotation: nil, userRotation: nil))
+        XCTAssertFalse(stateInvalid.hasAnyValue)
+        XCTAssertNil(AdbService.buildRestorePhoneRotationScript(stateInvalid))
+    }
 }

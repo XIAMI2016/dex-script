@@ -1,5 +1,19 @@
 import Foundation
 
+public struct PhoneRotationState: Equatable, Sendable {
+    public let accelerometerRotation: Int?
+    public let userRotation: Int?
+
+    public init(accelerometerRotation: Int?, userRotation: Int?) {
+        self.accelerometerRotation = accelerometerRotation
+        self.userRotation = userRotation
+    }
+
+    public var hasAnyValue: Bool {
+        accelerometerRotation != nil || userRotation != nil
+    }
+}
+
 public final class AdbService {
     public let tools: DexToolPaths
 
@@ -261,6 +275,31 @@ public final class AdbService {
         _ = await shell(serial: serial, [script], timeout: 4)
     }
 
+    /// Reads the phone's current system auto-rotation (`accelerometer_rotation`) and locked
+    /// orientation (`user_rotation`) settings in a single `adb shell` call.
+    public func fetchPhoneRotationState(serial: String) async -> PhoneRotationState {
+        let script = """
+        echo "---ACCEL---"
+        settings get system accelerometer_rotation 2>/dev/null
+        echo "---USER---"
+        settings get system user_rotation 2>/dev/null
+        """
+        let raw = await shell(serial: serial, [script], timeout: 4)
+        return Self.parsePhoneRotationState(raw)
+    }
+
+    /// Enables or disables the phone's system auto-rotation (`accelerometer_rotation`).
+    public func setPhoneAutoRotation(serial: String, enabled: Bool) async {
+        let value = enabled ? "1" : "0"
+        _ = await shell(serial: serial, ["settings", "put", "system", "accelerometer_rotation", value], timeout: 4)
+    }
+
+    /// Restores the phone's previously saved system rotation settings.
+    public func restorePhoneRotationState(serial: String, state: PhoneRotationState) async {
+        guard let script = Self.buildRestorePhoneRotationScript(state) else { return }
+        _ = await shell(serial: serial, [script], timeout: 4)
+    }
+
     public func shell(serial: String, _ args: [String], timeout: TimeInterval = 6) async -> String {
         let res = await ShellRunner.run(
             executable: tools.adbPath,
@@ -271,6 +310,41 @@ public final class AdbService {
     }
 
     // MARK: - Pure Parsers (unit-testable)
+
+    /// Parses `settings get system accelerometer_rotation` and `user_rotation` section output.
+    public static func parsePhoneRotationState(_ output: String) -> PhoneRotationState {
+        let sections = parseSections(output)
+        let accelRaw = (sections["ACCEL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let userRaw = (sections["USER"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let accel: Int?
+        if let v = Int(accelRaw), v == 0 || v == 1 {
+            accel = v
+        } else {
+            accel = nil
+        }
+
+        let user: Int?
+        if let v = Int(userRaw), (0...3).contains(v) {
+            user = v
+        } else {
+            user = nil
+        }
+
+        return PhoneRotationState(accelerometerRotation: accel, userRotation: user)
+    }
+
+    /// Builds a shell command to restore a saved `PhoneRotationState`, or `nil` if empty.
+    public static func buildRestorePhoneRotationScript(_ state: PhoneRotationState) -> String? {
+        var commands: [String] = []
+        if let user = state.userRotation, (0...3).contains(user) {
+            commands.append("settings put system user_rotation \(user)")
+        }
+        if let accel = state.accelerometerRotation, accel == 0 || accel == 1 {
+            commands.append("settings put system accelerometer_rotation \(accel)")
+        }
+        return commands.isEmpty ? nil : commands.joined(separator: "; ")
+    }
 
     /// Extracts Android virtual display IDs owned by `scrcpy` from `dumpsys display` viewport lines.
     public static func parseScrcpyVirtualDisplayIDs(_ output: String) -> Set<Int> {

@@ -51,10 +51,17 @@ public final class DexStore {
     private var appActivateObserver: NSObjectProtocol?
     private var savedInputSourceID: String?
     private var isPhoneWindowFocused = false
+    private struct SavedPhoneRotation: Equatable {
+        let serial: String
+        let state: PhoneRotationState
+    }
+
     private var lastLoadedSerial: String?
     private var lastCpuSample: CpuSample?
     private var isPopoverVisible = false
     private var isShuttingDown = false
+    private var savedPhoneRotation: SavedPhoneRotation?
+    private var rotationOperationTask: Task<Void, Never>?
 
     public init() {
         let tools = DexToolPaths.detect()
@@ -131,7 +138,7 @@ public final class DexStore {
             runningPackages.removeAll()
             runningCount = 0
             if let serial = device?.serial {
-                await sleepDeviceAfterAllSessionsClosed(serial: serial)
+                await handleAllSessionsClosed(serial: serial, allowAutoSleep: true)
             }
         }
         await displayPowerService.disconnect()
@@ -235,6 +242,7 @@ public final class DexStore {
                 lastLoadedSerial = nil
                 lastCpuSample = nil
                 metrics = nil
+                savedPhoneRotation = nil
                 fileTransferStore.syncDevice(nil)
                 syncClipboardState()
                 await displayPowerService.disconnect()
@@ -259,6 +267,9 @@ public final class DexStore {
             if lastLoadedSerial != detected.serial {
                 lastCpuSample = nil
                 metrics = nil
+                if savedPhoneRotation?.serial != detected.serial {
+                    savedPhoneRotation = nil
+                }
             }
             if loadAppsIfNeeded && (lastLoadedSerial != detected.serial || apps.isEmpty) {
                 await refreshApps(for: detected)
@@ -267,6 +278,7 @@ public final class DexStore {
             lastLoadedSerial = nil
             lastCpuSample = nil
             metrics = nil
+            savedPhoneRotation = nil
             syncClipboardState()
             await displayPowerService.disconnect()
         }
@@ -577,6 +589,7 @@ public final class DexStore {
                     self.runningPackages.insert(app.packageName)
                     self.runningCount = self.launcher.runningCount()
                     self.refreshCacheStats()
+                    self.enablePhoneAutoRotationForActiveSession(serial: serial)
                     self.scheduleVirtualDisplayOrientationPolicy(
                         serial: serial,
                         packageName: app.packageName,
@@ -658,6 +671,7 @@ public final class DexStore {
                 }
                 if launchedNew {
                     self.runningCount = self.launcher.runningCount()
+                    self.enablePhoneAutoRotationForActiveSession(serial: serial)
                     if locked {
                         self.showTransientStatus("请先解锁手机，解锁后将自动关屏")
                     } else {
@@ -702,6 +716,7 @@ public final class DexStore {
                 }
                 if launchedNew {
                     self.runningCount = self.launcher.runningCount()
+                    self.enablePhoneAutoRotationForActiveSession(serial: serial)
                     self.showTransientStatus("正在启动手机镜像...")
                 }
             } catch {
@@ -810,7 +825,7 @@ public final class DexStore {
         runningCount = 0
         if let serial = device?.serial, !isShuttingDown {
             Task { [weak self] in
-                await self?.sleepDeviceAfterAllSessionsClosed(serial: serial)
+                await self?.handleAllSessionsClosed(serial: serial, allowAutoSleep: true)
             }
         }
     }
@@ -844,6 +859,7 @@ public final class DexStore {
         unlockWatchTask?.cancel()
         clipboardSyncService.stop()
         stopAllApps()
+        await restorePhoneRotationIfNeeded(forceForShutdown: true)
         await fileTransferStore.cancelAllAndCleanupForTermination()
         await displayPowerService.disconnect()
     }
@@ -893,19 +909,67 @@ public final class DexStore {
         }
         runningCount = launcher.runningCount()
 
-        if allowAutoSleep && !isShuttingDown && previousCount > 0 && runningCount == 0 {
+        if !isShuttingDown && previousCount > 0 && runningCount == 0 {
             unlockWatchTask?.cancel()
             unlockWatchTask = nil
             if let serial = device?.serial {
                 Task { [weak self] in
-                    await self?.sleepDeviceAfterAllSessionsClosed(serial: serial)
+                    await self?.handleAllSessionsClosed(serial: serial, allowAutoSleep: allowAutoSleep)
                 }
             }
         }
     }
 
+    private func enablePhoneAutoRotationForActiveSession(serial: String) {
+        let previousTask = rotationOperationTask
+        rotationOperationTask = Task { @MainActor [weak self] in
+            await previousTask?.value
+            guard let self,
+                  !self.isShuttingDown,
+                  self.device?.serial == serial,
+                  self.runningCount > 0 else {
+                return
+            }
+            if self.savedPhoneRotation?.serial != serial {
+                let current = await self.adbService.fetchPhoneRotationState(serial: serial)
+                guard !self.isShuttingDown,
+                      self.device?.serial == serial,
+                      self.runningCount > 0 else {
+                    return
+                }
+                if current.hasAnyValue {
+                    self.savedPhoneRotation = SavedPhoneRotation(serial: serial, state: current)
+                    if current.accelerometerRotation != 1 {
+                        await self.adbService.setPhoneAutoRotation(serial: serial, enabled: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func restorePhoneRotationIfNeeded(serial: String? = nil, forceForShutdown: Bool = false) async {
+        let previousTask = rotationOperationTask
+        let task = Task { @MainActor [weak self] in
+            await previousTask?.value
+            guard let self else { return }
+            guard forceForShutdown || self.runningCount == 0 else { return }
+            guard let saved = self.savedPhoneRotation else { return }
+            if let serial, saved.serial != serial { return }
+            self.savedPhoneRotation = nil
+            await self.adbService.restorePhoneRotationState(serial: saved.serial, state: saved.state)
+        }
+        rotationOperationTask = task
+        await task.value
+    }
+
+    private func handleAllSessionsClosed(serial: String, allowAutoSleep: Bool) async {
+        await restorePhoneRotationIfNeeded(serial: serial)
+        guard allowAutoSleep else { return }
+        await sleepDeviceAfterAllSessionsClosed(serial: serial)
+    }
+
     private func sleepDeviceAfterAllSessionsClosed(serial: String) async {
-        guard launcher.runningCount() == 0, device?.serial == serial else { return }
+        guard runningCount == 0, device?.serial == serial else { return }
         isSystemAwake = false
         device?.isScreenOn = false
         syncClipboardState()

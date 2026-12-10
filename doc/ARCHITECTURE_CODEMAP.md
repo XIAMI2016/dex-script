@@ -85,7 +85,7 @@ flowchart TD
 | `Models/DeviceMetrics.swift` | `CpuSample`、`DeviceMetrics`（CPU/RAM/温度）、`DevicePollSnapshot` |
 | `Models/PhoneFileItem.swift` | `PhoneFileItem`、`PhoneShortcutFolder`、`PhoneStorageInfo`、`TransferDirection`、`TransferStatus`、`FileTransferTask` |
 | `Services/ShellRunner.swift` | `DexToolPaths`（探测 `adb`、`scrcpy`、`scrcpy-server`、`dex` 路径及图标/包装缓存目录）、带超时和防管道死锁的异步 `ShellRunner.run`，以及支持 `openpty` 与 Swift `Task` 取消的 `ShellRunner.runStreaming` |
-| `Services/AdbService.swift` | 轻量本机连接探测（`detectConnectedSerial`）、单次合并设备属性探测（`detectDevice`）、单次合并性能/电源采样（`fetchLiveSnapshot`，无重型 `top` 回退，首帧与受限机型使用 `/proc/loadavg` 兜底）、`sleepScreen` / `wakeScreen` / `forceStopApp`、虚拟屏横屏锁定与自动旋转恢复及全部纯静态解析函数 |
+| `Services/AdbService.swift` | 轻量本机连接探测（`detectConnectedSerial`）、单次合并设备属性探测（`detectDevice`）、单次合并性能/电源采样（`fetchLiveSnapshot`，无重型 `top` 回退，首帧与受限机型使用 `/proc/loadavg` 兜底）、`sleepScreen` / `wakeScreen` / `forceStopApp`、手机系统自动旋转快照与恢复（`fetchPhoneRotationState` / `setPhoneAutoRotation` / `restorePhoneRotationState`）、虚拟屏横屏锁定与自动旋转恢复及全部纯静态解析函数 |
 | `Services/AdbFileService.swift` | ADB 文件操作封装：`ls -la` 目录解析、`df -k` 存储查询、快捷目录探测、`push`/`pull` 实时进度解析、媒体库扫描通知与 `mkdir`/`mv`/`rm`/`install` |
 | `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话，通过 `adb forward` + TCP Socket 复用发送 `TYPE_SET_DISPLAY_POWER`（`0x0A`）与 `TYPE_SET_CLIPBOARD`（`0x09`），并以非阻塞 `DispatchSourceRead` 流式解析手机端推送的 `DeviceMessage`（`TYPE_CLIPBOARD`） |
 | `Services/ClipboardSyncService.swift` | `@MainActor` 跨端纯文本剪贴板同步服务：监听 `NSPasteboard.changeCount` 变化、过滤密码管理器与 Finder 文件复制等敏感类型、维护双向防回环状态机（`ClipboardEchoGuard`）、休眠期间暂缓推送与断线自愈重连 |
@@ -98,7 +98,7 @@ flowchart TD
 ### `Tests/DexBarTests/`
 | 文件 | 职责 |
 | --- | --- |
-| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、虚拟屏 ID 解析、APK 图标排序、配置与设置持久化（含底部「横屏」开关布局显隐）、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/状态解析、跨端剪贴板防回环与性能指标解析（共 30 项测试） |
+| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、虚拟屏 ID 解析、手机系统旋转状态解析与恢复脚本构建、APK 图标排序、配置与设置持久化（含底部「横屏」开关布局显隐）、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/状态解析、跨端剪贴板防回环与性能指标解析（共 31 项测试） |
 
 ---
 
@@ -121,7 +121,9 @@ flowchart TD
 4. **完整 DeX 桌面兼容启动**
    - 优先调用本机 `dex` 脚本并显式注入 `DEX_ADB`、`DEX_SCRCPY` 与 Homebrew `PATH`，通过 `--` 透传 `--display-ime-policy`、`--max-fps`、`--video-bit-rate`、`--no-audio`，兼容新旧版本 `dex` 脚本，并在非零退出时透出 `stderr` 报错。
 
-5. **全局强制横屏 vs 默认自动跟随旋转**
-   - **默认关闭（自动跟随模式）**：单应用以默认竖屏启动，启动后通过 `AdbService` 定位新创建的 `scrcpy` 虚拟屏 `displayId` 并执行 `wm set-ignore-orientation-request -d <id> false`、`wm fixed-to-user-rotation -d <id> disabled` 与 `wm user-rotation -d <id> free`，确保应用自身请求旋转（如视频全屏）时窗口自动跟随旋转。
+5. **手机自动旋转按需接管与全局强制横屏**
+   - **连接时不改手机设置**：仅连接手机时不修改手机系统的自动旋转设置；只有当 Mac 上首次启动应用/会话（单应用、完整 DeX 或 Mirror）时，`DexStore` 才会通过串行任务先读取并记住手机当前的 `accelerometer_rotation` 与 `user_rotation`（`PhoneRotationState`），再开启自动旋转（`accelerometer_rotation = 1`）。
+   - **全部关闭后自动恢复**：当 Mac 上所有投屏窗口全部关闭（含手动关闭全部、Mac 休眠或退出 DexBar）时，先将手机恢复到之前记住的 `user_rotation` 与 `accelerometer_rotation`，再执行息屏等收尾流程；多窗口并发启停通过串行队列防竞态，不会覆盖最初记录的手机设置。
+   - **默认关闭「横屏」开关（自动跟随模式）**：单应用以默认竖屏启动，启动后通过 `AdbService` 定位新创建的 `scrcpy` 虚拟屏 `displayId` 并执行 `wm set-ignore-orientation-request -d <id> false`、`wm fixed-to-user-rotation -d <id> disabled` 与 `wm user-rotation -d <id> free`，确保应用自身请求旋转（如视频全屏）时窗口自动跟随旋转。
    - **开启底部「横屏」开关（强制横屏模式）**：后续点击打开单应用自动以 `landscapeResolution` 启动，并对新虚拟屏执行 `wm set-ignore-orientation-request -d <id> true`、`wm fixed-to-user-rotation -d <id> enabled` 与 `wm user-rotation -d <id> lock 0`，避免锁定竖屏的应用（如 B站）被系统掰回竖屏；同时通过 `ScrcpyLauncher` 的 `replaceRunning` 立即无缝同步当前已开启的单应用窗口（不触发 `am force-stop` 与自动息屏）。
    - **设置显隐控制**：底部「横屏」开关由 `HomeLayoutSettings.showLandscapeToggle` 控制（默认开启），可在「设置 → 主页布局 → 底部快捷控制」中自由显示或隐藏。
