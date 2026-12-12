@@ -10,6 +10,7 @@ struct SettingsView: View {
     private let baseWifiBitrateOptions = [3, 5, 8]
     private let baseDpiOptions = [420, 480, 560]
     private let baseRefreshIntervalOptions = [0, 2, 5, 10, 20, 30]
+    private let baseUsbProxyPortOptions = [1080, 7899, 10808, 10809]
 
     private func mergedOptions(_ base: [Int], current: Int) -> [Int] {
         if base.contains(current) { return base }
@@ -51,6 +52,10 @@ struct SettingsView: View {
 
     private var hasWindowPowerMatches: Bool {
         matches("跨端剪贴板同步", "剪贴板", "双向", "复制", "粘贴", "clipboard") ||
+        matches("有线连接时自动共享手机网络", "网络共享", "热点", "代理", "USB", "VPN", "proxy", "tethering") ||
+        matches("共享手机 VPN 网络", "VPN", "绕过", "直连", "网络共享") ||
+        matches("自动配置 macOS 系统代理", "系统代理", "代理", "networksetup", "网络共享") ||
+        matches("本地代理端口", "端口", "代理", "10808", "网络共享") ||
         matches("单实例运行", "单实例", "置顶") ||
         matches("程序坞显示真实应用图标", "程序坞", "Dock", "图标") ||
         matches("投屏窗口自动切换英文输入法", "输入法", "ABC", "英文") ||
@@ -471,6 +476,59 @@ struct SettingsView: View {
                         }
                         .labelsHidden()
                         .frame(width: 126)
+                    }
+                }
+
+                if matches("有线连接时自动共享手机网络", "网络共享", "热点", "代理", "USB", "VPN", "proxy", "tethering") {
+                    SettingsToggleRow(
+                        title: "有线连接时自动共享手机网络",
+                        isOn: Binding(
+                            get: { store.settings.autoUsbTethering },
+                            set: { v in store.updateSettings { $0.autoUsbTethering = v } }
+                        )
+                    )
+                }
+
+                if matches("共享手机 VPN 网络", "VPN", "绕过", "直连", "网络共享") {
+                    SettingsToggleRow(
+                        title: "共享手机 VPN 网络",
+                        indented: true,
+                        isOn: Binding(
+                            get: { store.settings.usbTetheringUsePhoneVpn },
+                            set: { v in store.updateSettings { $0.usbTetheringUsePhoneVpn = v } }
+                        )
+                    )
+                    .help("开启时走手机默认路由（含手机 VPN）；关闭则绕过手机 VPN 直连 5G / Wi-Fi")
+                }
+
+                if matches("自动配置 macOS 系统代理", "系统代理", "代理", "networksetup", "网络共享") {
+                    SettingsToggleRow(
+                        title: "自动配置 macOS 系统代理",
+                        indented: true,
+                        isOn: Binding(
+                            get: { store.settings.autoConfigureSystemProxy },
+                            set: { v in store.updateSettings { $0.autoConfigureSystemProxy = v } }
+                        )
+                    )
+                    .help("开启共享时自动配置 HTTP/HTTPS/SOCKS5 系统代理，关闭或拔线后自动还原原代理")
+                }
+
+                if matches("本地代理端口", "端口", "代理", "10808", "网络共享") {
+                    HStack {
+                        Text("本地代理端口")
+                            .font(.system(size: 12.5))
+                            .padding(.leading, 18)
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { store.settings.usbProxyPort },
+                            set: { port in store.updateSettings { $0.usbProxyPort = port } }
+                        )) {
+                            ForEach(mergedOptions(baseUsbProxyPortOptions, current: store.settings.usbProxyPort), id: \.self) { port in
+                                Text("\(port)").tag(port)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 90)
                     }
                 }
 

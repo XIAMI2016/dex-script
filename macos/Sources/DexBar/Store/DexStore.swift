@@ -23,6 +23,8 @@ public final class DexStore {
     public var isTogglingSleep: Bool = false
     public var isForceLandscapeEnabled: Bool = false
     public var isTogglingLandscape: Bool = false
+    public var usbTetheringStatus: UsbProxyStatus = .inactive
+    public var isTogglingUsbTethering: Bool = false
     public var isSystemAwake: Bool = true
     public var isRefreshingMetrics: Bool = false
     public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
@@ -39,6 +41,7 @@ public final class DexStore {
     private let adbService: AdbService
     private let displayPowerService: ScrcpyDisplayPowerService
     private let clipboardSyncService: ClipboardSyncService
+    private let usbTetheringService: UsbTetheringService
     private let launcher: ScrcpyLauncher
     private let iconExtractor: ApkIconExtractor
     private var pollTask: Task<Void, Never>?
@@ -62,6 +65,7 @@ public final class DexStore {
     private var isShuttingDown = false
     private var savedPhoneRotation: SavedPhoneRotation?
     private var rotationOperationTask: Task<Void, Never>?
+    private var autoUsbTetheringHandledSerial: String?
 
     public init() {
         let tools = DexToolPaths.detect()
@@ -71,6 +75,7 @@ public final class DexStore {
         let powerService = ScrcpyDisplayPowerService(tools: tools)
         self.displayPowerService = powerService
         self.clipboardSyncService = ClipboardSyncService(controlService: powerService)
+        self.usbTetheringService = UsbTetheringService(tools: tools)
         self.launcher = ScrcpyLauncher(tools: tools)
         self.iconExtractor = ApkIconExtractor(tools: tools)
         self.fileTransferStore = FileTransferStore(tools: tools, configBridge: configBridge)
@@ -141,6 +146,7 @@ public final class DexStore {
                 await handleAllSessionsClosed(serial: serial, allowAutoSleep: true)
             }
         }
+        await stopUsbTethering(silent: true)
         await displayPowerService.disconnect()
     }
 
@@ -243,8 +249,10 @@ public final class DexStore {
                 lastCpuSample = nil
                 metrics = nil
                 savedPhoneRotation = nil
+                autoUsbTetheringHandledSerial = nil
                 fileTransferStore.syncDevice(nil)
                 syncClipboardState()
+                await stopUsbTethering(silent: true)
                 await displayPowerService.disconnect()
             }
             return
@@ -274,12 +282,20 @@ public final class DexStore {
             if loadAppsIfNeeded && (lastLoadedSerial != detected.serial || apps.isEmpty) {
                 await refreshApps(for: detected)
             }
+            if detected.transport == .usb {
+                maybeAutoStartUsbTethering(for: detected)
+            } else {
+                autoUsbTetheringHandledSerial = nil
+                await stopUsbTethering(silent: true)
+            }
         } else {
             lastLoadedSerial = nil
             lastCpuSample = nil
             metrics = nil
             savedPhoneRotation = nil
+            autoUsbTetheringHandledSerial = nil
             syncClipboardState()
+            await stopUsbTethering(silent: true)
             await displayPowerService.disconnect()
         }
     }
@@ -407,11 +423,26 @@ public final class DexStore {
     public func updateSettings(_ mutate: (inout AppSettings) -> Void) {
         let oldInterval = settings.refreshIntervalSeconds
         let oldShowMetrics = settings.homeLayout.hasVisibleMetrics
+        let oldAutoTether = settings.autoUsbTethering
+        let oldUseVpn = settings.usbTetheringUsePhoneVpn
+        let oldAutoProxy = settings.autoConfigureSystemProxy
+        let oldProxyPort = settings.usbProxyPort
         mutate(&settings)
         configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
         syncClipboardState()
         if isPopoverVisible && (oldInterval != settings.refreshIntervalSeconds || oldShowMetrics != settings.homeLayout.hasVisibleMetrics) {
             restartFastPollIfNeeded()
+        }
+        if !oldAutoTether && settings.autoUsbTethering,
+           let dev = device, dev.transport == .usb, !usbTetheringStatus.isActive, !isTogglingUsbTethering {
+            autoUsbTetheringHandledSerial = dev.serial
+            setUsbTetheringEnabled(true, isAuto: true)
+        } else if usbTetheringStatus.isActive && (
+            oldUseVpn != settings.usbTetheringUsePhoneVpn ||
+            oldAutoProxy != settings.autoConfigureSystemProxy ||
+            oldProxyPort != settings.usbProxyPort
+        ) {
+            setUsbTetheringEnabled(true, isAuto: false, forceRestart: true)
         }
     }
 
@@ -451,6 +482,110 @@ public final class DexStore {
         }
     }
 
+    // MARK: - USB Network Sharing (ADB Tunnel Proxy)
+
+    public func toggleUsbTethering() {
+        if usbTetheringStatus.isActive {
+            setUsbTetheringEnabled(false)
+        } else {
+            setUsbTetheringEnabled(true)
+        }
+    }
+
+    public func setUsbTetheringEnabled(_ enabled: Bool, isAuto: Bool = false, forceRestart: Bool = false) {
+        guard let dev = device else {
+            if !isAuto { showTransientStatus("未检测到已连接的手机") }
+            return
+        }
+        guard dev.transport == .usb else {
+            if !isAuto { showTransientStatus("网络共享仅支持有线 USB 连接") }
+            return
+        }
+        guard !isTogglingUsbTethering else { return }
+
+        if !enabled {
+            autoUsbTetheringHandledSerial = dev.serial
+            isTogglingUsbTethering = true
+            Task { [weak self] in
+                guard let self else { return }
+                await self.stopUsbTethering(silent: isAuto)
+                self.isTogglingUsbTethering = false
+            }
+            return
+        }
+
+        if usbTetheringStatus.isActive && !forceRestart { return }
+        autoUsbTetheringHandledSerial = dev.serial
+        isTogglingUsbTethering = true
+        usbTetheringStatus = .starting
+
+        let serial = dev.serial
+        let port = max(1024, min(65535, settings.usbProxyPort))
+        let useVpn = settings.usbTetheringUsePhoneVpn
+        let autoProxy = settings.autoConfigureSystemProxy
+
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                let status = try await self.usbTetheringService.start(
+                    serial: serial,
+                    localPort: port,
+                    usePhoneVpn: useVpn,
+                    configureSystemProxy: autoProxy
+                ) { [weak self] in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.usbTetheringStatus.isActive else { return }
+                        self.usbTetheringStatus = .inactive
+                        if !self.isShuttingDown {
+                            self.showTransientStatus("有线网络共享已断开，已还原系统代理")
+                        }
+                    }
+                }
+                guard self.device?.serial == serial, self.device?.transport == .usb else {
+                    await self.usbTetheringService.stop()
+                    self.usbTetheringStatus = .inactive
+                    self.isTogglingUsbTethering = false
+                    return
+                }
+                self.usbTetheringStatus = status
+                self.isTogglingUsbTethering = false
+                let vpnLabel = useVpn ? "含手机 VPN" : "绕过 VPN 直连"
+                if case .active(_, _, let sysApplied, _) = status, sysApplied {
+                    self.showTransientStatus("已共享手机网络（127.0.0.1:\(port) · \(vpnLabel)）")
+                } else {
+                    self.showTransientStatus("本地代理已就绪：127.0.0.1:\(port)（\(vpnLabel)）")
+                }
+            } catch {
+                self.usbTetheringStatus = .inactive
+                self.isTogglingUsbTethering = false
+                if !self.isShuttingDown {
+                    self.showTransientStatus("共享手机网络失败：\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    private func maybeAutoStartUsbTethering(for dev: PhoneDevice) {
+        guard settings.autoUsbTethering,
+              dev.transport == .usb,
+              autoUsbTetheringHandledSerial != dev.serial,
+              !usbTetheringStatus.isActive,
+              !isTogglingUsbTethering else {
+            return
+        }
+        autoUsbTetheringHandledSerial = dev.serial
+        setUsbTetheringEnabled(true, isAuto: true)
+    }
+
+    private func stopUsbTethering(silent: Bool) async {
+        let wasActive = usbTetheringStatus != .inactive
+        await usbTetheringService.stop()
+        usbTetheringStatus = .inactive
+        if wasActive && !silent && !isShuttingDown {
+            showTransientStatus("已关闭有线网络共享并还原系统代理")
+        }
+    }
+
     // MARK: - Sleep (System Deep Sleep) & Physical Display Power (Cmd+O)
 
     public func setSystemAsleep(_ asleep: Bool) {
@@ -458,14 +593,15 @@ public final class DexStore {
         isTogglingSleep = true
         isSystemAwake = !asleep
         device?.isScreenOn = !asleep
-        syncClipboardState()
 
         Task { [weak self] in
             guard let self else { return }
             if asleep {
                 await self.adbService.sleepScreen(serial: dev.serial)
+                self.syncClipboardState()
             } else {
                 await self.adbService.wakeScreen(serial: dev.serial)
+                self.syncClipboardState()
             }
             try? await Task.sleep(nanoseconds: 450_000_000)
             self.isTogglingSleep = false
@@ -603,6 +739,8 @@ public final class DexStore {
                 } else if locked {
                     self.showTransientStatus("请先解锁手机（锁屏状态下 Android 禁用剪贴板）")
                     await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false, knownLocked: locked)
+                } else {
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 300_000_000, announceUnlockHint: false, knownLocked: false)
                 }
             } catch {
                 self.showTransientStatus("启动失败：\(error.localizedDescription)")
@@ -678,6 +816,11 @@ public final class DexStore {
                         self.showTransientStatus("正在启动完整 DeX 桌面...")
                     }
                     await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 1_000_000_000, announceUnlockHint: false, knownLocked: locked)
+                } else if locked {
+                    self.showTransientStatus("请先解锁手机，解锁后将自动关屏")
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 800_000_000, announceUnlockHint: false, knownLocked: true)
+                } else {
+                    await self.applyAutoScreenOffPolicy(serial: serial, delayNs: 300_000_000, announceUnlockHint: false, knownLocked: false)
                 }
             } catch {
                 self.showTransientStatus("启动 DeX 失败：\(error.localizedDescription)")
@@ -726,26 +869,25 @@ public final class DexStore {
     }
 
     private func ensurePhysicalScreen(serial: String, on: Bool) async {
-        do {
-            try await displayPowerService.setDisplayPower(serial: serial, on: on)
-            if device?.serial == serial {
-                device?.isScreenOn = on
+        var lastError: Error?
+        for attempt in 0..<2 {
+            do {
+                try await displayPowerService.setDisplayPower(serial: serial, on: on)
+                if device?.serial == serial {
+                    device?.isScreenOn = on
+                }
+                return
+            } catch {
+                lastError = error
+                if attempt == 0 {
+                    try? await Task.sleep(nanoseconds: 250_000_000)
+                }
             }
-        } catch {
-            // Best-effort power transition; UI state will resync on next snapshot
         }
-    }
-
-    /// For single-app sessions: keep phone awake (not asleep) and turn OFF the physical screen
-    /// regardless of lock state (unless Mirror mode is active).
-    private func applySingleAppScreenOffPolicy(serial: String, delayNs: UInt64) async {
-        guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey) else { return }
-        guard launcher.runningCount() > 0 else { return }
-        try? await Task.sleep(nanoseconds: delayNs)
-        guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey),
-              launcher.runningCount() > 0,
-              device?.serial == serial else { return }
-        await ensurePhysicalScreen(serial: serial, on: false)
+        if let lastError, !isShuttingDown {
+            let action = on ? "亮屏" : "关屏"
+            showTransientStatus("自动\(action)失败：\(lastError.localizedDescription)")
+        }
     }
 
     /// For DeX and single-app sessions: keep phone awake (not asleep) and turn OFF the physical screen
@@ -766,10 +908,6 @@ public final class DexStore {
             locked = await adbService.isDeviceLocked(serial: serial)
         }
         if !locked {
-            // If physical screen is already off and we launched with `--no-power-on`, skip redundant power-off.
-            if device?.serial == serial && device?.isScreenOn == false {
-                return
-            }
             try? await Task.sleep(nanoseconds: delayNs)
             guard !launcher.isRunning(ScrcpyLauncher.mirrorSessionKey),
                   launcher.runningCount() > 0,
@@ -860,7 +998,14 @@ public final class DexStore {
         clipboardSyncService.stop()
         stopAllApps()
         await restorePhoneRotationIfNeeded(forceForShutdown: true)
+        if let serial = device?.serial {
+            if !isSystemAwake {
+                await adbService.wakeScreen(serial: serial)
+            }
+            try? await displayPowerService.setDisplayPower(serial: serial, on: true)
+        }
         await fileTransferStore.cancelAllAndCleanupForTermination()
+        await stopUsbTethering(silent: true)
         await displayPowerService.disconnect()
     }
 
@@ -972,8 +1117,8 @@ public final class DexStore {
         guard runningCount == 0, device?.serial == serial else { return }
         isSystemAwake = false
         device?.isScreenOn = false
-        syncClipboardState()
         await adbService.sleepScreen(serial: serial)
+        syncClipboardState()
     }
 
     private func persistGuiState() {

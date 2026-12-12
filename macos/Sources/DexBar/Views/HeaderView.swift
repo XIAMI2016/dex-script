@@ -46,8 +46,12 @@ struct HeaderView: View {
 
             Spacer(minLength: 4)
 
-            HStack(spacing: 6) {
-                if store.device != nil {
+            HStack(spacing: 5) {
+                if let device = store.device {
+                    if device.transport == .usb {
+                        usbTetheringButton
+                    }
+
                     HeaderIconButton(
                         systemName: "folder",
                         helpText: "文件传输（手机 ↔ Mac）",
@@ -95,6 +99,46 @@ struct HeaderView: View {
         }
     }
 
+    private var usbTetheringButton: some View {
+        let isActive = store.usbTetheringStatus.isActive
+        let isBusy = store.isTogglingUsbTethering || store.usbTetheringStatus.isStarting
+        return Button {
+            store.toggleUsbTethering()
+        } label: {
+            Group {
+                if isBusy {
+                    ProgressView()
+                        .controlSize(.mini)
+                } else {
+                    Image(systemName: "personalhotspot")
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundStyle(isActive ? Color(red: 0.12, green: 0.56, blue: 0.24) : .primary)
+                }
+            }
+            .frame(width: 26, height: 26)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(isActive ? Color.green.opacity(0.18) : Color.primary.opacity(0.06))
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(isBusy)
+        .help(usbTetheringHelpText)
+    }
+
+    private var usbTetheringHelpText: String {
+        switch store.usbTetheringStatus {
+        case .inactive:
+            return "有线共享手机网络给电脑（HTTP/SOCKS5 隧道，不断开投屏）"
+        case .starting:
+            return "正在启动有线网络共享..."
+        case .active(let port, let usePhoneVpn, let systemProxyApplied, _):
+            let vpnDesc = usePhoneVpn ? "使用手机 VPN" : "绕过手机 VPN 直连"
+            let proxyDesc = systemProxyApplied ? "系统代理已开启" : "仅本地代理"
+            return "已共享手机网络（127.0.0.1:\(port) · \(vpnDesc) · \(proxyDesc)，点击关闭）"
+        }
+    }
+
     private func batteryIconName(for level: Int) -> String {
         switch level {
         case 85...100: return "battery.100"
@@ -119,7 +163,7 @@ private struct HeaderIconButton: View {
             Image(systemName: systemName)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(tint)
-                .frame(width: 28, height: 26)
+                .frame(width: 26, height: 26)
                 .background(
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .fill(Color.primary.opacity(isHovered ? 0.12 : 0.06))

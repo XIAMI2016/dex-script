@@ -1,5 +1,21 @@
 # DexBar (macOS) 修改记录
 
+## 2026-12-12 — 有线 USB 网络共享（ADB 隧道代理 + 可选共享/绕过手机 VPN）
+
+### 主要改动
+1. **手机端零依赖混合协议代理（`macos/proxy/`）**
+   - 使用 Go 标准库编写轻量代理（交叉编译静态 ARM64 二进制 `dexbar-proxy-arm64`），通过 Linux 抽象 Unix Socket (`@dexbar-proxy`) + `adb forward` 转发至本机端口（默认 `10808`），零驱动、无需 Root/sudo、切换时不触发 USB 重枚举、不中断正在进行的投屏 / DeX 会话。
+   - 单端口自动识别 **HTTP/HTTPS (`CONNECT`)** 与 **SOCKS5** 协议；动态读取 `dumpsys connectivity` 的活跃网络与 `DnsAddresses`（优先 VPN `tun0` DNS，回退运营商/Wi-Fi DNS 与公共 DNS）。
+   - 支持 `--bypass-vpn`：通过 Android `/dev/socket/fwmarkd` `SELECT_NETWORK`（自动兼容 Android 12+ 16 字节与旧版 12 字节协议）将出站 TCP/DNS Socket 绑定到物理默认网卡，手动选择是否绕过手机 VPN 直连 5G / Wi-Fi。
+2. **macOS 系统代理无损快照与生命周期管理（`MacSystemProxyService` / `UsbTetheringService` / `DexStore`）**
+   - 开启共享前为每个活跃网络服务完整快照原有 Web / Secure Web / SOCKS 代理，关闭共享、拔线、切 Wi-Fi、Mac 休眠、退出 DexBar 或代理异常退出时自动精准还原。
+   - 支持有线接入自动开启（防同一会话重复触发）、顶部热点快捷按钮一键启停，以及设置中实时切换「共享手机 VPN 网络」「自动配置 macOS 系统代理」「本地代理端口」。
+3. **打包、测试与文档**
+   - `macos/build-app.sh` 自动编译并打包 `dexbar-proxy-arm64` 至 `DexBar.app/Contents/Resources/`。
+   - 新增 Go 代理单元测试（2 项）与 Swift 单元测试（2 项，共 33 项全部通过），并在 Galaxy S24+（One UI 8.5 / Android 16）上完成含 VPN 与绕过 VPN 双模式真机验证。
+
+---
+
 ## 2026-12-07 — 常用 App 扩展至 10 个（5×2 两行宫格）
 
 ### 主要改动

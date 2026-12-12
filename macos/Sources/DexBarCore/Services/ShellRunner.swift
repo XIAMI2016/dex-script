@@ -13,6 +13,7 @@ public struct DexToolPaths: Sendable {
     public let scrcpyPath: String
     public let scrcpyServerPath: String?
     public let dexScriptPath: String?
+    public let usbProxyBinaryPath: String?
     public let configDir: URL
     public let iconCacheDir: URL
     public let wrapperCacheDir: URL
@@ -66,6 +67,18 @@ public struct DexToolPaths: Sendable {
         ].compactMap { $0 }
         let scrcpyServer = serverCandidates.first { fm.isReadableFile(atPath: $0) }
 
+        let execDir = Bundle.main.executableURL?.deletingLastPathComponent()
+        let proxyCandidates: [String] = [
+            env["DEX_USB_PROXY_BIN"],
+            Bundle.main.resourceURL?.appendingPathComponent("dexbar-proxy-arm64").path,
+            execDir?.deletingLastPathComponent().appendingPathComponent("Resources/dexbar-proxy-arm64").path,
+            execDir?.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Resources/dexbar-proxy-arm64").path,
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("Resources/dexbar-proxy-arm64").path,
+            URL(fileURLWithPath: fm.currentDirectoryPath).appendingPathComponent("macos/Resources/dexbar-proxy-arm64").path,
+            dexHome.appendingPathComponent("dexbar-proxy-arm64").path
+        ].compactMap { $0 }
+        let usbProxyBinary = proxyCandidates.first { fm.isReadableFile(atPath: $0) }
+
         let configDir = env["DEX_CONFIG_DIR"].map { URL(fileURLWithPath: $0) }
             ?? home.appendingPathComponent(".config/dex")
         let iconCacheDir = home.appendingPathComponent(".cache/dex-menubar/icons")
@@ -77,6 +90,7 @@ public struct DexToolPaths: Sendable {
             scrcpyPath: scrcpy,
             scrcpyServerPath: scrcpyServer,
             dexScriptPath: dexScript,
+            usbProxyBinaryPath: usbProxyBinary,
             configDir: configDir,
             iconCacheDir: iconCacheDir,
             wrapperCacheDir: wrapperCacheDir,

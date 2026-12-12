@@ -279,6 +279,19 @@ final class DexBarTests: XCTestCase {
             "5.0.1"
         )
         XCTAssertNil(ScrcpyDisplayPowerService.parseScrcpyVersion("unknown tool"))
+
+        let args = ScrcpyDisplayPowerService.buildServerArguments(
+            serial: "R5CX22TBNYT",
+            version: "5.0.1",
+            scid: "1234abcd",
+            clipboardAutosync: true
+        )
+        XCTAssertTrue(args.contains("cleanup=true"))
+        XCTAssertTrue(args.contains("power_on=false"))
+        XCTAssertTrue(args.contains("video=false"))
+        XCTAssertTrue(args.contains("audio=false"))
+        XCTAssertTrue(args.contains("control=true"))
+        XCTAssertTrue(args.contains("clipboard_autosync=true"))
     }
 
     func testDisplayPowerStateParsing() {
@@ -813,5 +826,67 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(stateInvalid, PhoneRotationState(accelerometerRotation: nil, userRotation: nil))
         XCTAssertFalse(stateInvalid.hasAnyValue)
         XCTAssertNil(AdbService.buildRestorePhoneRotationScript(stateInvalid))
+    }
+
+    func testParseMacNetworkServicesAndProxyEndpoint() {
+        let servicesOutput = """
+        An asterisk (*) denotes that a network service is disabled.
+        Ethernet
+        SAMSUNG_Android
+        Thunderbolt Bridge
+        Wi-Fi
+        iPhone USB
+        *USB 10/100/1000 LAN
+        """
+        let services = MacSystemProxyService.parseActiveNetworkServices(servicesOutput)
+        XCTAssertEqual(services, ["Ethernet", "Wi-Fi"])
+
+        let enabledOutput = """
+        Enabled: Yes
+        Server: 127.0.0.1
+        Port: 7897
+        Authenticated Proxy Enabled: 0
+        """
+        let ep = MacSystemProxyService.parseProxyEndpoint(enabledOutput)
+        XCTAssertEqual(ep, MacProxyEndpoint(enabled: true, server: "127.0.0.1", port: 7897))
+
+        let disabledOutput = """
+        Enabled: No
+        Server:
+        Port: 0
+        """
+        let epOff = MacSystemProxyService.parseProxyEndpoint(disabledOutput)
+        XCTAssertEqual(epOff, MacProxyEndpoint(enabled: false, server: "", port: 0))
+    }
+
+    func testUsbTetheringSettingsPersistenceAndLegacyDecode() throws {
+        // Legacy gui.json without USB tethering fields should decode with safe defaults
+        let legacyJSON = """
+        {
+          "muteAudio": false,
+          "singleInstance": true
+        }
+        """
+        let decodedLegacy = try JSONDecoder().decode(AppSettings.self, from: Data(legacyJSON.utf8))
+        XCTAssertFalse(decodedLegacy.autoUsbTethering)
+        XCTAssertTrue(decodedLegacy.usbTetheringUsePhoneVpn)
+        XCTAssertTrue(decodedLegacy.autoConfigureSystemProxy)
+        XCTAssertEqual(decodedLegacy.usbProxyPort, 10808)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-tether-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let bridge = ConfigBridge(configDir: tmp)
+        var settings = AppSettings()
+        settings.autoUsbTethering = true
+        settings.usbTetheringUsePhoneVpn = false
+        settings.autoConfigureSystemProxy = false
+        settings.usbProxyPort = 10809
+        bridge.saveSettings(settings, pinnedPackages: [], customNames: [:])
+
+        let reloaded = bridge.loadSettings()
+        XCTAssertTrue(reloaded.autoUsbTethering)
+        XCTAssertFalse(reloaded.usbTetheringUsePhoneVpn)
+        XCTAssertFalse(reloaded.autoConfigureSystemProxy)
+        XCTAssertEqual(reloaded.usbProxyPort, 10809)
     }
 }

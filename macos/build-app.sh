@@ -30,12 +30,24 @@ if [ ! -f "$ICNS_PATH" ] && [ -f "$SCRIPT_DIR/generate-icon.swift" ]; then
   swift "$SCRIPT_DIR/generate-icon.swift"
 fi
 
+PROXY_BIN="$SCRIPT_DIR/Resources/dexbar-proxy-arm64"
+if [ -f "$SCRIPT_DIR/proxy/build-proxy.sh" ] && command -v go >/dev/null 2>&1; then
+  if [ ! -f "$PROXY_BIN" ] || [ "$SCRIPT_DIR/proxy/main.go" -nt "$PROXY_BIN" ]; then
+    echo "Building dexbar-proxy-arm64..."
+    "$SCRIPT_DIR/proxy/build-proxy.sh"
+  fi
+fi
+
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 chmod +x "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 if [ -f "$ICNS_PATH" ]; then
   cp "$ICNS_PATH" "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+fi
+if [ -f "$PROXY_BIN" ]; then
+  cp "$PROXY_BIN" "$APP_BUNDLE/Contents/Resources/dexbar-proxy-arm64"
+  chmod +x "$APP_BUNDLE/Contents/Resources/dexbar-proxy-arm64"
 fi
 
 cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'

@@ -84,11 +84,14 @@ flowchart TD
 | `Models/AppSettings.swift` | `PerformancePreset`（省电/均衡/流畅/自定义）、`LandscapeResolution`、`DexResolution`、`HomeLayoutSettings`、`AppSettings` 与 `GuiState` |
 | `Models/DeviceMetrics.swift` | `CpuSample`、`DeviceMetrics`（CPU/RAM/温度）、`DevicePollSnapshot` |
 | `Models/PhoneFileItem.swift` | `PhoneFileItem`、`PhoneShortcutFolder`、`PhoneStorageInfo`、`TransferDirection`、`TransferStatus`、`FileTransferTask` |
-| `Services/ShellRunner.swift` | `DexToolPaths`（探测 `adb`、`scrcpy`、`scrcpy-server`、`dex` 路径及图标/包装缓存目录）、带超时和防管道死锁的异步 `ShellRunner.run`，以及支持 `openpty` 与 Swift `Task` 取消的 `ShellRunner.runStreaming` |
+| `Models/UsbTetheringState.swift` | `UsbProxyStatus`、`MacProxyEndpoint`、`MacServiceProxySnapshot`、`UsbTetheringError` |
+| `Services/ShellRunner.swift` | `DexToolPaths`（探测 `adb`、`scrcpy`、`scrcpy-server`、`dex`、`dexbar-proxy-arm64` 路径及缓存目录）、带超时和防管道死锁的异步 `ShellRunner.run`，以及支持 `openpty` 与 Swift `Task` 取消的 `ShellRunner.runStreaming` |
 | `Services/AdbService.swift` | 轻量本机连接探测（`detectConnectedSerial`）、单次合并设备属性探测（`detectDevice`）、单次合并性能/电源采样（`fetchLiveSnapshot`，无重型 `top` 回退，首帧与受限机型使用 `/proc/loadavg` 兜底）、`sleepScreen` / `wakeScreen` / `forceStopApp`、手机系统自动旋转快照与恢复（`fetchPhoneRotationState` / `setPhoneAutoRotation` / `restorePhoneRotationState`）、虚拟屏横屏锁定与自动旋转恢复及全部纯静态解析函数 |
 | `Services/AdbFileService.swift` | ADB 文件操作封装：`ls -la` 目录解析、`df -k` 存储查询、快捷目录探测、`push`/`pull` 实时进度解析、媒体库扫描通知与 `mkdir`/`mv`/`rm`/`install` |
 | `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话，通过 `adb forward` + TCP Socket 复用发送 `TYPE_SET_DISPLAY_POWER`（`0x0A`）与 `TYPE_SET_CLIPBOARD`（`0x09`），并以非阻塞 `DispatchSourceRead` 流式解析手机端推送的 `DeviceMessage`（`TYPE_CLIPBOARD`） |
 | `Services/ClipboardSyncService.swift` | `@MainActor` 跨端纯文本剪贴板同步服务：监听 `NSPasteboard.changeCount` 变化、过滤密码管理器与 Finder 文件复制等敏感类型、维护双向防回环状态机（`ClipboardEchoGuard`）、休眠期间暂缓推送与断线自愈重连 |
+| `Services/MacSystemProxyService.swift` | 封装 `networksetup` 查询、无损快照（保存各活跃网络服务原 Web/SecureWeb/SOCKS 代理）、应用与自动还原 |
+| `Services/UsbTetheringService.swift` | `actor` 封装有线 USB 网络共享隧道：推送并托管手机端 `dexbar-proxy`（`macos/proxy/main.go` 交叉编译静态 ARM64，支持 HTTP/HTTPS + SOCKS5 同端口混合代理、动态 Android/VPN DNS 解析与 `fwmarkd` 绕过手机 VPN）、`adb forward` 转发、系统代理联动与异常退出自动还原 |
 | `Services/ScrcpyLauncher.swift` | 构造并启动单应用虚拟屏或完整 DeX 进程：支持性能预设/自定义 FPS 与码率、单实例置顶唤起、活跃单应用会话追踪（`RunningAppSession`）、无竞态进程替换（`replaceRunning`）、`bin/dex` 兼容参数透传与 `stderr` 错误透出 |
 | `Services/AppWrapperBuilder.swift` | 动态生成每个 App 对应的轻量 `.app` 包装包及 `.icns` 图标（右下角自动合成圆角手机角标，`iconBadgeVersion = 2`），使程序坞（Dock）与 `Cmd+Tab` 显示真实应用图标与名称，同时提供缓存统计与清理 |
 | `Services/ConfigBridge.swift` | 读写 `~/.config/dex/config` 与 `~/.config/dex/gui.json`（完整设置持久化与 CLI 配置同步），内置常见国内 App 中文映射表 |
@@ -127,3 +130,8 @@ flowchart TD
    - **默认关闭「横屏」开关（自动跟随模式）**：单应用以默认竖屏启动，启动后通过 `AdbService` 定位新创建的 `scrcpy` 虚拟屏 `displayId` 并执行 `wm set-ignore-orientation-request -d <id> false`、`wm fixed-to-user-rotation -d <id> disabled` 与 `wm user-rotation -d <id> free`，确保应用自身请求旋转（如视频全屏）时窗口自动跟随旋转。
    - **开启底部「横屏」开关（强制横屏模式）**：后续点击打开单应用自动以 `landscapeResolution` 启动，并对新虚拟屏执行 `wm set-ignore-orientation-request -d <id> true`、`wm fixed-to-user-rotation -d <id> enabled` 与 `wm user-rotation -d <id> lock 0`，避免锁定竖屏的应用（如 B站）被系统掰回竖屏；同时通过 `ScrcpyLauncher` 的 `replaceRunning` 立即无缝同步当前已开启的单应用窗口（不触发 `am force-stop` 与自动息屏）。
    - **设置显隐控制**：底部「横屏」开关由 `HomeLayoutSettings.showLandscapeToggle` 控制（默认开启），可在「设置 → 主页布局 → 底部快捷控制」中自由显示或隐藏。
+
+6. **有线 USB 网络共享（ADB 隧道代理 + 可选共享/绕过手机 VPN）**
+   - **纯用户态零中断架构**：不修改手机 USB Gadget 模式，避免 USB 重枚举导致投屏断开；由 `UsbTetheringService` 推送并托管 Go 编译的静态 ARM64 代理 `dexbar-proxy`（监听 `@dexbar-proxy`），经 `adb forward tcp:<port> localabstract:dexbar-proxy` 暴露给 Mac，单端口同时支持 HTTP/HTTPS 与 SOCKS5。
+   - **动态 DNS 与 VPN 路由切换**：默认开启「共享手机 VPN 网络」时直接走手机默认路由并优先使用 VPN DNS（如 Clash `tun0`）；关闭后通过 `/dev/socket/fwmarkd` `SELECT_NETWORK` 绑定物理默认网卡 `netId` 绕过手机 VPN 直连 5G / Wi-Fi，修改设置时实时平滑重启生效。
+   - **系统代理无损快照与还原**：`MacSystemProxyService` 在开启前完整记录活跃网络服务的 Web / Secure Web / SOCKS 代理配置，在手动关闭、拔线、切 Wi-Fi、Mac 休眠、退出 App 或代理意外退出时自动还原。

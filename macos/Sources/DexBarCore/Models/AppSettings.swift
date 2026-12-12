@@ -175,6 +175,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var dockAppIcon: Bool
     public var autoSwitchAsciiInput: Bool
     public var clipboardSyncMode: ClipboardSyncMode
+    public var autoUsbTethering: Bool
+    public var usbTetheringUsePhoneVpn: Bool
+    public var autoConfigureSystemProxy: Bool
+    public var usbProxyPort: Int
     public var stayAwake: Bool
     public var refreshIntervalSeconds: Int
     public var homeLayout: HomeLayoutSettings
@@ -199,6 +203,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dockAppIcon: Bool = true,
         autoSwitchAsciiInput: Bool = true,
         clipboardSyncMode: ClipboardSyncMode = .bidirectional,
+        autoUsbTethering: Bool = false,
+        usbTetheringUsePhoneVpn: Bool = true,
+        autoConfigureSystemProxy: Bool = true,
+        usbProxyPort: Int = 10808,
         stayAwake: Bool = false,
         refreshIntervalSeconds: Int = 5,
         homeLayout: HomeLayoutSettings = HomeLayoutSettings()
@@ -217,6 +225,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.dockAppIcon = dockAppIcon
         self.autoSwitchAsciiInput = autoSwitchAsciiInput
         self.clipboardSyncMode = clipboardSyncMode
+        self.autoUsbTethering = autoUsbTethering
+        self.usbTetheringUsePhoneVpn = usbTetheringUsePhoneVpn
+        self.autoConfigureSystemProxy = autoConfigureSystemProxy
+        self.usbProxyPort = usbProxyPort
         self.stayAwake = stayAwake
         self.refreshIntervalSeconds = refreshIntervalSeconds
         self.homeLayout = homeLayout
@@ -266,6 +278,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dockAppIcon = try c.decodeIfPresent(Bool.self, forKey: .dockAppIcon) ?? true
         autoSwitchAsciiInput = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchAsciiInput) ?? true
         clipboardSyncMode = try c.decodeIfPresent(ClipboardSyncMode.self, forKey: .clipboardSyncMode) ?? .bidirectional
+        autoUsbTethering = try c.decodeIfPresent(Bool.self, forKey: .autoUsbTethering) ?? false
+        usbTetheringUsePhoneVpn = try c.decodeIfPresent(Bool.self, forKey: .usbTetheringUsePhoneVpn) ?? true
+        autoConfigureSystemProxy = try c.decodeIfPresent(Bool.self, forKey: .autoConfigureSystemProxy) ?? true
+        usbProxyPort = try c.decodeIfPresent(Int.self, forKey: .usbProxyPort) ?? 10808
         stayAwake = try c.decodeIfPresent(Bool.self, forKey: .stayAwake) ?? false
         refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 5
         homeLayout = try c.decodeIfPresent(HomeLayoutSettings.self, forKey: .homeLayout) ?? HomeLayoutSettings()
