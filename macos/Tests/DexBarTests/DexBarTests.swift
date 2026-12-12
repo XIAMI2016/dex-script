@@ -271,6 +271,38 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(parsed, ["application", "res/4x.webp"])
     }
 
+    func testAppCloseBehaviorDefaultsMigrationAndFlags() throws {
+        // Default: close UI only (do not pass --no-vd-destroy-content, do not force-stop)
+        let defaultSettings = AppSettings()
+        XCTAssertEqual(defaultSettings.appCloseBehavior, .closeUIOnly)
+        XCTAssertFalse(defaultSettings.keepAppOnClose)
+        XCTAssertFalse(defaultSettings.shouldForceStopOnClose)
+
+        // Legacy JSON without `appCloseBehavior`
+        let legacyKeepFalse = Data(#"{"keepAppOnClose":false}"#.utf8)
+        let decodedDefault = try JSONDecoder().decode(AppSettings.self, from: legacyKeepFalse)
+        XCTAssertEqual(decodedDefault.appCloseBehavior, .closeUIOnly)
+        XCTAssertFalse(decodedDefault.shouldForceStopOnClose)
+
+        let legacyKeepTrue = Data(#"{"keepAppOnClose":true}"#.utf8)
+        let decodedMove = try JSONDecoder().decode(AppSettings.self, from: legacyKeepTrue)
+        XCTAssertEqual(decodedMove.appCloseBehavior, .moveToPhone)
+        XCTAssertTrue(decodedMove.keepAppOnClose)
+        XCTAssertFalse(decodedMove.shouldForceStopOnClose)
+
+        // Explicit forceStop persists round-trip and is not clobbered by keepAppOnClose = false
+        var forceStopSettings = AppSettings(appCloseBehavior: .forceStop)
+        XCTAssertTrue(forceStopSettings.shouldForceStopOnClose)
+        XCTAssertFalse(forceStopSettings.keepAppOnClose)
+        forceStopSettings.keepAppOnClose = false
+        XCTAssertEqual(forceStopSettings.appCloseBehavior, .forceStop)
+
+        let encoded = try JSONEncoder().encode(forceStopSettings)
+        let decodedForce = try JSONDecoder().decode(AppSettings.self, from: encoded)
+        XCTAssertEqual(decodedForce.appCloseBehavior, .forceStop)
+        XCTAssertTrue(decodedForce.shouldForceStopOnClose)
+    }
+
     func testDisplayPowerPacketAndVersionParsing() {
         XCTAssertEqual(ScrcpyDisplayPowerService.buildDisplayPowerPacket(on: false), [0x0A, 0x00])
         XCTAssertEqual(ScrcpyDisplayPowerService.buildDisplayPowerPacket(on: true), [0x0A, 0x01])

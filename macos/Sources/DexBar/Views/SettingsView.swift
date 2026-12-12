@@ -562,14 +562,23 @@ struct SettingsView: View {
                     )
                 }
 
-                if matches("关闭窗口时销毁应用", "销毁", "后台") {
-                    SettingsToggleRow(
-                        title: "关闭窗口时销毁应用",
-                        isOn: Binding(
-                            get: { store.settings.destroyAppOnClose },
-                            set: { v in store.updateSettings { $0.destroyAppOnClose = v } }
-                        )
-                    )
+                if matches("关闭窗口时应用行为", "关闭窗口时销毁应用", "销毁", "后台", "移回手机", "强行停止") {
+                    HStack {
+                        Text("关闭窗口时应用行为")
+                            .font(.system(size: 12.5))
+                        Spacer()
+                        Picker("", selection: Binding(
+                            get: { store.settings.appCloseBehavior },
+                            set: { behavior in store.updateSettings { $0.appCloseBehavior = behavior } }
+                        )) {
+                            ForEach(AppCloseBehavior.allCases, id: \.self) { behavior in
+                                Text(behavior.displayName).tag(behavior)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 126)
+                    }
+                    .help(store.settings.appCloseBehavior.subtitle)
                 }
 
                 if matches("启动时重新加载应用", "重启", "重新加载") {

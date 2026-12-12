@@ -64,7 +64,7 @@ flowchart TD
 | 文件 | 职责 |
 | --- | --- |
 | `DexBarApp.swift` | `@main` 入口，创建 `MenuBarExtra(.window)`、菜单栏连接状态小绿点图标以及独立 `Window("设置", id: "settings")` 与 `Window("文件传输", id: "file-transfer")` |
-| `Store/DexStore.swift` | 全局唯一状态源（`@MainActor @Observable`）：10s 本地 `adb devices -l` 零手机开销连接探测、弹窗可见时按配置间隔（手动/2/5/10/20/30s）采样、息屏/物理关屏/全局强制横屏（默认自动跟随旋转）控制、单实例唤起与关闭窗口 `am force-stop` 生命周期管理、缓存统计与清理，并持有并同步 `FileTransferStore` |
+| `Store/DexStore.swift` | 全局唯一状态源（`@MainActor @Observable`）：10s 本地 `adb devices -l` 零手机开销连接探测、弹窗可见时按配置间隔（手动/2/5/10/20/30s）采样、息屏/物理关屏/全局强制横屏（默认自动跟随旋转）控制、单实例唤起与三档关闭策略（仅关闭界面/移回手机/强行停止）生命周期管理、缓存统计与清理，并持有并同步 `FileTransferStore` |
 | `Store/FileTransferStore.swift` | 文件传输独立状态源（`@MainActor @Observable`）：目录浏览与前进/后退栈、搜索与排序、串行传输队列调度（上传/下载/取消/重试）、拖出导出临时拉取与设备断连清理 |
 | `Views/PopoverRootView.swift` | 弹窗根视图（上下等宽 `356 × 600`），顶部内置可配置性能监控条（含手动刷新按钮），负责 `onAppear/onDisappear` 触发 `store.setPopoverVisible(...)` |
 | `Views/HeaderView.swift` | 顶部栏：手机型号、USB/Wi-Fi 徽章、电量、文件传输 / Mirror / 完整 DeX / 重新检测按钮、打开独立设置窗口齿轮按钮 |
@@ -81,14 +81,14 @@ flowchart TD
 | --- | --- |
 | `Models/PhoneDevice.swift` | `DeviceTransport`（USB/Wi-Fi）与 `PhoneDevice`（序列号、型号、电量、One UI 版本、`isScreenOn`、`isSystemAwake`） |
 | `Models/PhoneApp.swift` | `PhoneApp` 数据模型及中英文/包名模糊匹配 |
-| `Models/AppSettings.swift` | `PerformancePreset`（省电/均衡/流畅/自定义）、`LandscapeResolution`、`DexResolution`、`HomeLayoutSettings`、`AppSettings` 与 `GuiState` |
+| `Models/AppSettings.swift` | `PerformancePreset`（省电/均衡/流畅/自定义）、`LandscapeResolution`、`DexResolution`、`AppCloseBehavior`（仅关闭界面/移回手机/强行停止）、`HomeLayoutSettings`、`AppSettings` 与 `GuiState` |
 | `Models/DeviceMetrics.swift` | `CpuSample`、`DeviceMetrics`（CPU/RAM/温度）、`DevicePollSnapshot` |
 | `Models/PhoneFileItem.swift` | `PhoneFileItem`、`PhoneShortcutFolder`、`PhoneStorageInfo`、`TransferDirection`、`TransferStatus`、`FileTransferTask` |
 | `Models/UsbTetheringState.swift` | `UsbProxyStatus`、`MacProxyEndpoint`、`MacServiceProxySnapshot`、`UsbTetheringError` |
 | `Services/ShellRunner.swift` | `DexToolPaths`（探测 `adb`、`scrcpy`、`scrcpy-server`、`dex`、`dexbar-proxy-arm64` 路径及缓存目录）、带超时和防管道死锁的异步 `ShellRunner.run`，以及支持 `openpty` 与 Swift `Task` 取消的 `ShellRunner.runStreaming` |
 | `Services/AdbService.swift` | 轻量本机连接探测（`detectConnectedSerial`）、单次合并设备属性探测（`detectDevice`）、单次合并性能/电源采样（`fetchLiveSnapshot`，无重型 `top` 回退，首帧与受限机型使用 `/proc/loadavg` 兜底）、`sleepScreen` / `wakeScreen` / `forceStopApp`、手机系统自动旋转快照与恢复（`fetchPhoneRotationState` / `setPhoneAutoRotation` / `restorePhoneRotationState`）、虚拟屏横屏锁定与自动旋转恢复及全部纯静态解析函数 |
 | `Services/AdbFileService.swift` | ADB 文件操作封装：`ls -la` 目录解析、`df -k` 存储查询、快捷目录探测、`push`/`pull` 实时进度解析、媒体库扫描通知与 `mkdir`/`mv`/`rm`/`install` |
-| `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话，通过 `adb forward` + TCP Socket 复用发送 `TYPE_SET_DISPLAY_POWER`（`0x0A`）与 `TYPE_SET_CLIPBOARD`（`0x09`），并以非阻塞 `DispatchSourceRead` 流式解析手机端推送的 `DeviceMessage`（`TYPE_CLIPBOARD`） |
+| `Services/ScrcpyDisplayPowerService.swift` | `actor` 封装轻量级纯控制 `scrcpy-server` 会话（开启 `cleanup=true` 确保异常断连自动恢复物理屏供电），通过 `adb forward` + TCP Socket 复用发送 `TYPE_SET_DISPLAY_POWER`（`0x0A`）与 `TYPE_SET_CLIPBOARD`（`0x09`），并以非阻塞 `DispatchSourceRead` 流式解析手机端推送的 `DeviceMessage`（`TYPE_CLIPBOARD`） |
 | `Services/ClipboardSyncService.swift` | `@MainActor` 跨端纯文本剪贴板同步服务：监听 `NSPasteboard.changeCount` 变化、过滤密码管理器与 Finder 文件复制等敏感类型、维护双向防回环状态机（`ClipboardEchoGuard`）、休眠期间暂缓推送与断线自愈重连 |
 | `Services/MacSystemProxyService.swift` | 封装 `networksetup` 查询、无损快照（保存各活跃网络服务原 Web/SecureWeb/SOCKS 代理）、应用与自动还原 |
 | `Services/UsbTetheringService.swift` | `actor` 封装有线 USB 网络共享隧道：推送并托管手机端 `dexbar-proxy`（`macos/proxy/main.go` 交叉编译静态 ARM64，支持 HTTP/HTTPS + SOCKS5 同端口混合代理、动态 Android/VPN DNS 解析与 `fwmarkd` 绕过手机 VPN）、`adb forward` 转发、系统代理联动与异常退出自动还原 |
@@ -101,7 +101,7 @@ flowchart TD
 ### `Tests/DexBarTests/`
 | 文件 | 职责 |
 | --- | --- |
-| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、虚拟屏 ID 解析、手机系统旋转状态解析与恢复脚本构建、APK 图标排序、配置与设置持久化（含底部「横屏」开关布局显隐）、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/状态解析、跨端剪贴板防回环与性能指标解析（共 31 项测试） |
+| `DexBarTests.swift` | 覆盖设备选择、属性解析、应用列表合并、scrcpy 与 `dex` 脚本参数构建、虚拟屏 ID 解析、手机系统旋转状态解析与恢复脚本构建、APK 图标排序、配置与设置持久化（含三档关闭策略与底部「横屏」开关布局显隐）、ICNS 手机角标合成、二进制 StringPool 解析、物理屏幕控制包/服务端参数/状态解析、跨端剪贴板防回环与性能指标解析（共 34 项测试） |
 
 ---
 
@@ -109,7 +109,7 @@ flowchart TD
 
 1. **息屏（系统真休眠）vs 关屏（物理灭屏 `Cmd+O`）**
    - **息屏 Switch**：执行 `KEYCODE_SLEEP` / `KEYCODE_WAKEUP`，让手机进入 Android 深度休眠（Doze），适合暂停使用时彻底降温省电。
-   - **关屏 Switch**：通过 `ScrcpyDisplayPowerService` 向纯控制 `scrcpy-server`（`/data/local/tmp/scrcpy-server-dexbar.jar`）发送 `[0x0A, 0x00]` / `[0x0A, 0x01]`，仅关闭物理显示面板，保持系统唤醒与投屏不断开。
+   - **关屏 Switch**：通过 `ScrcpyDisplayPowerService` 向纯控制 `scrcpy-server`（`/data/local/tmp/scrcpy-server-dexbar.jar`，开启 `cleanup=true`）发送 `[0x0A, 0x00]` / `[0x0A, 0x01]`，仅关闭物理显示面板，保持系统唤醒与投屏不断开；未锁屏启动或单实例复用单应用 / DeX 时均幂等关屏（带失败重试与状态提示），异常拔线断连时由 `scrcpy-server` 原生 `CleanUp` 自动恢复亮屏；正常退出 DexBar 时恢复旋转设置并唤醒亮屏；进入系统休眠时先发 `KEYCODE_SLEEP` 再断开控制通道防止闪亮。
    - 两者均先释放 toggling 锁再执行 `syncLiveSnapshot()` 校验，确保手动刷新模式下状态同步准确。
 
 2. **低开销性能监测与发热控制**
@@ -119,7 +119,7 @@ flowchart TD
 
 3. **单实例唤起、退出销毁与程序坞真实图标**
    - 当 `scrcpyServerPath` 可用且开启「程序坞显示真实应用图标」时，`AppWrapperBuilder` 在 `~/.cache/dex-menubar/wrappers/<pkg>.app` 生成轻量包装包与带右下角手机角标的 `.icns` 图标，Dock 与 `Cmd+Tab` 均显示真实应用图标和名称。
-   - 重复点击已运行应用直接激活置顶原窗口；关闭最后一个窗口（且非强制重启替换）时自动执行 `adb shell am force-stop <pkg>` 清理手机端后台进程；默认开启 `restartOnLaunch`（`--start-app=+<pkg>`）保证微信等单任务应用稳定拉起。
+   - 重复点击已运行应用直接激活置顶原窗口；关闭最后一个窗口（且非强制重启替换）时按 `AppCloseBehavior` 执行：默认 **「仅关闭界面」**（销毁虚拟屏 UI 但不执行 `am force-stop`，保留 Clash VPN 等后台服务交由 Android 系统回收），也可切换为 **「移回手机」**（`--no-vd-destroy-content`）或 **「强行停止」**（`am force-stop`）；默认开启 `restartOnLaunch`（`--start-app=+<pkg>`）保证微信等单任务应用稳定拉起。
 
 4. **完整 DeX 桌面兼容启动**
    - 优先调用本机 `dex` 脚本并显式注入 `DEX_ADB`、`DEX_SCRCPY` 与 Homebrew `PATH`，通过 `--` 透传 `--display-ime-policy`、`--max-fps`、`--video-bit-rate`、`--no-audio`，兼容新旧版本 `dex` 脚本，并在非零退出时透出 `stderr` 报错。

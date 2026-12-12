@@ -159,7 +159,6 @@ public actor ScrcpyDisplayPowerService {
     private let tools: DexToolPaths
     private let readQueue = DispatchQueue(label: "com.dexbar.scrcpy.control.read", qos: .utility)
     private var cachedVersion: String?
-    private var pushedSerials: Set<String> = []
     private var activeSession: Session?
     private var clipboardAutosyncEnabled: Bool = true
     private var onClipboardReceived: (@Sendable (String) -> Void)?
@@ -170,6 +169,36 @@ public actor ScrcpyDisplayPowerService {
     }
 
     // MARK: - Pure Packet Builders & Parsers
+
+    /// Builds the `adb shell app_process` arguments for the control-only `scrcpy-server` session.
+    /// Uses `cleanup=true` so an abrupt USB/Wi-Fi disconnect restores normal physical display power mode.
+    public static func buildServerArguments(
+        serial: String,
+        version: String,
+        scid: String,
+        clipboardAutosync: Bool
+    ) -> [String] {
+        [
+            "-s", serial,
+            "shell",
+            "CLASSPATH=\(remoteServerPath)",
+            "app_process",
+            "/",
+            "com.genymobile.scrcpy.Server",
+            version,
+            "scid=\(scid)",
+            "log_level=error",
+            "video=false",
+            "audio=false",
+            "control=true",
+            "clipboard_autosync=\(clipboardAutosync ? "true" : "false")",
+            "send_device_meta=false",
+            "send_dummy_byte=true",
+            "cleanup=true",
+            "power_on=false",
+            "tunnel_forward=true"
+        ]
+    }
 
     /// Builds the 2-byte scrcpy control packet for `TYPE_SET_DISPLAY_POWER`.
     public static func buildDisplayPowerPacket(on: Bool) -> [UInt8] {
@@ -448,17 +477,14 @@ public actor ScrcpyDisplayPowerService {
         }
         let version = try await resolveVersion()
 
-        if !pushedSerials.contains(serial) {
-            let pushRes = await ShellRunner.run(
-                executable: tools.adbPath,
-                arguments: ["-s", serial, "push", serverPath, Self.remoteServerPath],
-                timeout: 10
-            )
-            guard pushRes.exitCode == 0 else {
-                let msg = pushRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-                throw DisplayPowerError.pushFailed(msg.isEmpty ? "exit \(pushRes.exitCode)" : msg)
-            }
-            pushedSerials.insert(serial)
+        let pushRes = await ShellRunner.run(
+            executable: tools.adbPath,
+            arguments: ["-s", serial, "push", serverPath, Self.remoteServerPath],
+            timeout: 10
+        )
+        guard pushRes.exitCode == 0 else {
+            let msg = pushRes.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            throw DisplayPowerError.pushFailed(msg.isEmpty ? "exit \(pushRes.exitCode)" : msg)
         }
 
         let scid = String(format: "%08x", UInt32.random(in: 1...0x7FFFFFFF))
@@ -477,26 +503,12 @@ public actor ScrcpyDisplayPowerService {
         let autosyncFlag = clipboardAutosyncEnabled
         let process = Process()
         process.executableURL = URL(fileURLWithPath: tools.adbPath)
-        process.arguments = [
-            "-s", serial,
-            "shell",
-            "CLASSPATH=\(Self.remoteServerPath)",
-            "app_process",
-            "/",
-            "com.genymobile.scrcpy.Server",
-            version,
-            "scid=\(scid)",
-            "log_level=error",
-            "video=false",
-            "audio=false",
-            "control=true",
-            "clipboard_autosync=\(autosyncFlag ? "true" : "false")",
-            "send_device_meta=false",
-            "send_dummy_byte=true",
-            "cleanup=false",
-            "power_on=false",
-            "tunnel_forward=true"
-        ]
+        process.arguments = Self.buildServerArguments(
+            serial: serial,
+            version: version,
+            scid: scid,
+            clipboardAutosync: autosyncFlag
+        )
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
 

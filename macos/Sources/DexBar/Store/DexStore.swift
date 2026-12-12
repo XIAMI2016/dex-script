@@ -716,7 +716,7 @@ public final class DexStore {
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         self.syncRunningState(exitedPackage: pkg, allowAutoSleep: shouldDestroyOnPhone)
-                        if shouldDestroyOnPhone && self.settings.destroyAppOnClose {
+                        if shouldDestroyOnPhone && self.settings.shouldForceStopOnClose {
                             await self.adbService.forceStopApp(serial: serial, packageName: pkg)
                         }
                     }

@@ -1,5 +1,18 @@
 # DexBar (macOS) 修改记录
 
+## 2026-12-12 — 自动关屏可靠性修复、拔线自动恢复亮屏与三档关闭应用策略
+
+### 主要改动
+1. **修复自动关屏失效并完善断连/退出亮屏生命周期（`DexStore` / `ScrcpyDisplayPowerService`）**
+   - 移除 `applyAutoScreenOffPolicy` 中基于过期 `isScreenOn == false` 缓存跳过关屏的逻辑，未锁屏下启动新窗口及单实例复用窗口均可靠执行物理关屏；`ensurePhysicalScreen` 增加失败重试与状态栏错误提示。
+   - 控制通道 `scrcpy-server` 改为 `cleanup=true`（并在建连时重新推送 jar），投屏关屏期间直接拔线或断连时由 `scrcpy-server` 原生清理机制自动恢复物理屏供电；`sleepDeviceAfterAllSessionsClosed` 与手动休眠调整为先发 `KEYCODE_SLEEP` 再断开控制通道，避免休眠前闪亮屏；正常退出 DexBar（`Cmd+Q`）时恢复旋转设置并唤醒亮屏。
+2. **三档「关闭窗口时应用行为」策略（`AppSettings` / `SettingsView` / `DexStore`）**
+   - 新增 `AppCloseBehavior` 枚举并将默认策略调整为 **「仅关闭界面」**（销毁虚拟屏 UI，不再执行 `am force-stop`，避免关闭 Clash 等窗口时误杀 VPN / 后台服务，交由手机系统自行回收）；同时支持 **「移回手机」**（`--no-vd-destroy-content`）与 **「强行停止」**（`am force-stop`），并无缝兼容迁移旧配置。
+3. **测试与文档**
+   - 新增 `ScrcpyDisplayPowerService.buildServerArguments` 断言与 `testAppCloseBehaviorDefaultsMigrationAndFlags` 单元测试（共 34 项全部通过），完成真机（Galaxy S24+）关屏、断连恢复亮屏与休眠不闪亮验证，同步更新 `README.md` 与 `doc/ARCHITECTURE_CODEMAP.md`。
+
+---
+
 ## 2026-12-12 — 有线 USB 网络共享（ADB 隧道代理 + 可选共享/绕过手机 VPN）
 
 ### 主要改动

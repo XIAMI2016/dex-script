@@ -158,11 +158,35 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
     }
 }
 
+public enum AppCloseBehavior: String, Codable, CaseIterable, Identifiable, Sendable {
+    case closeUIOnly = "close_ui_only"
+    case moveToPhone = "move_to_phone"
+    case forceStop = "force_stop"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .closeUIOnly: return "仅关闭界面"
+        case .moveToPhone: return "移回手机"
+        case .forceStop: return "强行停止"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .closeUIOnly: return "仅关闭虚拟屏界面，保留后台服务与 VPN，交由手机系统自行管理后台"
+        case .moveToPhone: return "关闭 Mac 窗口后，将应用界面移回手机主屏继续使用"
+        case .forceStop: return "执行 am force-stop 彻底杀死应用进程及后台服务"
+        }
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var muteAudio: Bool
     public var dpi: Int?
     public var restartOnLaunch: Bool
-    public var keepAppOnClose: Bool
+    public var appCloseBehavior: AppCloseBehavior
 
     public var performancePreset: PerformancePreset
     public var maxFps: Int
@@ -183,9 +207,21 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var refreshIntervalSeconds: Int
     public var homeLayout: HomeLayoutSettings
 
-    public var destroyAppOnClose: Bool {
-        get { !keepAppOnClose }
-        set { keepAppOnClose = !newValue }
+    /// Whether scrcpy should pass `--no-vd-destroy-content` so closing the window moves the UI back to the phone.
+    public var keepAppOnClose: Bool {
+        get { appCloseBehavior == .moveToPhone }
+        set {
+            if newValue {
+                appCloseBehavior = .moveToPhone
+            } else if appCloseBehavior == .moveToPhone {
+                appCloseBehavior = .closeUIOnly
+            }
+        }
+    }
+
+    /// Whether DexBar should run `am force-stop <pkg>` after closing the scrcpy window.
+    public var shouldForceStopOnClose: Bool {
+        appCloseBehavior == .forceStop
     }
 
     public init(
@@ -193,6 +229,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dpi: Int? = 560,
         restartOnLaunch: Bool = true,
         keepAppOnClose: Bool = false,
+        appCloseBehavior: AppCloseBehavior? = nil,
         performancePreset: PerformancePreset = .balanced,
         maxFps: Int = 45,
         usbBitrateMbps: Int = 8,
@@ -214,7 +251,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.muteAudio = muteAudio
         self.dpi = dpi
         self.restartOnLaunch = restartOnLaunch
-        self.keepAppOnClose = keepAppOnClose
+        self.appCloseBehavior = appCloseBehavior ?? (keepAppOnClose ? .moveToPhone : .closeUIOnly)
         self.performancePreset = performancePreset
         self.maxFps = maxFps
         self.usbBitrateMbps = usbBitrateMbps
@@ -262,12 +299,26 @@ public struct AppSettings: Codable, Equatable, Sendable {
         performancePreset == .powerSaver ? "64K" : nil
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case muteAudio, dpi, restartOnLaunch, appCloseBehavior, keepAppOnClose
+        case performancePreset, maxFps, usbBitrateMbps, wifiBitrateMbps
+        case landscapeResolution, dexResolution
+        case singleInstance, dockAppIcon, autoSwitchAsciiInput, clipboardSyncMode
+        case autoUsbTethering, usbTetheringUsePhoneVpn, autoConfigureSystemProxy, usbProxyPort
+        case stayAwake, refreshIntervalSeconds, homeLayout
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         muteAudio = try c.decodeIfPresent(Bool.self, forKey: .muteAudio) ?? false
         dpi = try c.decodeIfPresent(Int.self, forKey: .dpi) ?? 560
         restartOnLaunch = try c.decodeIfPresent(Bool.self, forKey: .restartOnLaunch) ?? true
-        keepAppOnClose = try c.decodeIfPresent(Bool.self, forKey: .keepAppOnClose) ?? false
+        if let decodedBehavior = try c.decodeIfPresent(AppCloseBehavior.self, forKey: .appCloseBehavior) {
+            appCloseBehavior = decodedBehavior
+        } else {
+            let legacyKeep = try c.decodeIfPresent(Bool.self, forKey: .keepAppOnClose) ?? false
+            appCloseBehavior = legacyKeep ? .moveToPhone : .closeUIOnly
+        }
         performancePreset = try c.decodeIfPresent(PerformancePreset.self, forKey: .performancePreset) ?? .balanced
         maxFps = try c.decodeIfPresent(Int.self, forKey: .maxFps) ?? 45
         usbBitrateMbps = try c.decodeIfPresent(Int.self, forKey: .usbBitrateMbps) ?? 8
@@ -285,6 +336,32 @@ public struct AppSettings: Codable, Equatable, Sendable {
         stayAwake = try c.decodeIfPresent(Bool.self, forKey: .stayAwake) ?? false
         refreshIntervalSeconds = try c.decodeIfPresent(Int.self, forKey: .refreshIntervalSeconds) ?? 5
         homeLayout = try c.decodeIfPresent(HomeLayoutSettings.self, forKey: .homeLayout) ?? HomeLayoutSettings()
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(muteAudio, forKey: .muteAudio)
+        try c.encodeIfPresent(dpi, forKey: .dpi)
+        try c.encode(restartOnLaunch, forKey: .restartOnLaunch)
+        try c.encode(appCloseBehavior, forKey: .appCloseBehavior)
+        try c.encode(keepAppOnClose, forKey: .keepAppOnClose)
+        try c.encode(performancePreset, forKey: .performancePreset)
+        try c.encode(maxFps, forKey: .maxFps)
+        try c.encode(usbBitrateMbps, forKey: .usbBitrateMbps)
+        try c.encode(wifiBitrateMbps, forKey: .wifiBitrateMbps)
+        try c.encode(landscapeResolution, forKey: .landscapeResolution)
+        try c.encode(dexResolution, forKey: .dexResolution)
+        try c.encode(singleInstance, forKey: .singleInstance)
+        try c.encode(dockAppIcon, forKey: .dockAppIcon)
+        try c.encode(autoSwitchAsciiInput, forKey: .autoSwitchAsciiInput)
+        try c.encode(clipboardSyncMode, forKey: .clipboardSyncMode)
+        try c.encode(autoUsbTethering, forKey: .autoUsbTethering)
+        try c.encode(usbTetheringUsePhoneVpn, forKey: .usbTetheringUsePhoneVpn)
+        try c.encode(autoConfigureSystemProxy, forKey: .autoConfigureSystemProxy)
+        try c.encode(usbProxyPort, forKey: .usbProxyPort)
+        try c.encode(stayAwake, forKey: .stayAwake)
+        try c.encode(refreshIntervalSeconds, forKey: .refreshIntervalSeconds)
+        try c.encode(homeLayout, forKey: .homeLayout)
     }
 }
 
