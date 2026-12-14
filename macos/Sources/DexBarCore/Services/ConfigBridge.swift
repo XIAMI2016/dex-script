@@ -5,6 +5,7 @@ public final class ConfigBridge {
     public var configFile: URL { configDir.appendingPathComponent("config") }
     public var guiFile: URL { configDir.appendingPathComponent("gui.json") }
     public var customShortcutsFile: URL { configDir.appendingPathComponent("file-shortcuts.json") }
+    public var trafficStatsFile: URL { configDir.appendingPathComponent("traffic-stats.json") }
 
     public static let builtInChineseNames: [String: String] = [
         "com.tencent.mm": "微信",
@@ -174,6 +175,24 @@ public final class ConfigBridge {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(shortcuts) {
             try? data.write(to: customShortcutsFile, options: .atomic)
+        }
+    }
+
+    public func loadTrafficRecords() -> [String: DeviceTrafficRecord] {
+        guard let data = try? Data(contentsOf: trafficStatsFile),
+              let records = try? JSONDecoder().decode([String: DeviceTrafficRecord].self, from: data) else {
+            return [:]
+        }
+        return records
+    }
+
+    public func saveTrafficRecords(_ records: [String: DeviceTrafficRecord]) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(records) {
+            try? data.write(to: trafficStatsFile, options: .atomic)
         }
     }
 }

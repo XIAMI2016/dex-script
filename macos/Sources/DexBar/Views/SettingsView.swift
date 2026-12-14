@@ -28,6 +28,7 @@ struct SettingsView: View {
         matches("显示 CPU", "性能监控条", "CPU") ||
         matches("显示内存", "性能监控条", "RAM") ||
         matches("显示温度", "性能监控条", "温度") ||
+        matches("网络流量条", "流量", "网速", "网络", "traffic", "network", "主页布局") ||
         matches("显示「息屏」开关", "息屏", "休眠") ||
         matches("显示「关屏」开关", "关屏", "亮屏") ||
         matches("显示「横屏」开关", "横屏", "旋转", "强制横屏") ||
@@ -190,6 +191,16 @@ struct SettingsView: View {
                 }
                 .disabled(!store.settings.homeLayout.showPerformanceStrip)
                 .opacity(store.settings.homeLayout.showPerformanceStrip ? 1.0 : 0.45)
+
+                if matches("网络流量条", "流量", "网速", "网络", "traffic", "network", "主页布局") {
+                    SettingsToggleRow(
+                        title: "网络流量条",
+                        isOn: Binding(
+                            get: { store.settings.homeLayout.showNetworkTraffic },
+                            set: { v in store.updateSettings { $0.homeLayout.showNetworkTraffic = v } }
+                        )
+                    )
+                }
 
                 if matches("显示「息屏」开关", "息屏", "休眠") ||
                    matches("显示「关屏」开关", "关屏", "亮屏") ||

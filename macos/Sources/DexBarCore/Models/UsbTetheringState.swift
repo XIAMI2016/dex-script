@@ -16,6 +16,37 @@ public enum UsbProxyStatus: Equatable, Sendable {
     }
 }
 
+public enum MenuBarIconState: Equatable, Sendable {
+    case disconnected
+    case connected
+    case sharingNetwork
+
+    public static func resolve(isConnected: Bool, usbTetheringStatus: UsbProxyStatus) -> MenuBarIconState {
+        guard isConnected else { return .disconnected }
+        return usbTetheringStatus.isActive ? .sharingNetwork : .connected
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .disconnected, .connected:
+            return "iphone"
+        case .sharingNetwork:
+            return "iphone.radiowaves.left.and.right"
+        }
+    }
+
+    public var accessibilityLabel: String {
+        switch self {
+        case .disconnected:
+            return "DexBar：未连接手机"
+        case .connected:
+            return "DexBar：已连接手机"
+        case .sharingNetwork:
+            return "DexBar：已连接手机并正在共享网络"
+        }
+    }
+}
+
 public struct MacProxyEndpoint: Equatable, Sendable {
     public let enabled: Bool
     public let server: String

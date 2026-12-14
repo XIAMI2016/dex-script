@@ -116,6 +116,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
     public var showCpu: Bool
     public var showMemory: Bool
     public var showTemperature: Bool
+    public var showNetworkTraffic: Bool
     public var showSleepToggle: Bool
     public var showScreenPowerButton: Bool
     public var showLandscapeToggle: Bool
@@ -126,6 +127,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showCpu: Bool = true,
         showMemory: Bool = true,
         showTemperature: Bool = true,
+        showNetworkTraffic: Bool = true,
         showSleepToggle: Bool = true,
         showScreenPowerButton: Bool = true,
         showLandscapeToggle: Bool = true,
@@ -135,6 +137,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         self.showCpu = showCpu
         self.showMemory = showMemory
         self.showTemperature = showTemperature
+        self.showNetworkTraffic = showNetworkTraffic
         self.showSleepToggle = showSleepToggle
         self.showScreenPowerButton = showScreenPowerButton
         self.showLandscapeToggle = showLandscapeToggle
@@ -151,6 +154,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showCpu = try c.decodeIfPresent(Bool.self, forKey: .showCpu) ?? true
         showMemory = try c.decodeIfPresent(Bool.self, forKey: .showMemory) ?? true
         showTemperature = try c.decodeIfPresent(Bool.self, forKey: .showTemperature) ?? true
+        showNetworkTraffic = try c.decodeIfPresent(Bool.self, forKey: .showNetworkTraffic) ?? true
         showSleepToggle = try c.decodeIfPresent(Bool.self, forKey: .showSleepToggle) ?? true
         showScreenPowerButton = try c.decodeIfPresent(Bool.self, forKey: .showScreenPowerButton) ?? true
         showLandscapeToggle = try c.decodeIfPresent(Bool.self, forKey: .showLandscapeToggle) ?? true

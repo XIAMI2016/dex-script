@@ -19,6 +19,7 @@ public final class DexStore {
     public var isLoadingApps: Bool = false
     public var statusMessage: String?
     public var metrics: DeviceMetrics?
+    public var networkTraffic: NetworkTrafficMetrics?
     public var isTogglingScreen: Bool = false
     public var isTogglingSleep: Bool = false
     public var isForceLandscapeEnabled: Bool = false
@@ -61,11 +62,15 @@ public final class DexStore {
 
     private var lastLoadedSerial: String?
     private var lastCpuSample: CpuSample?
+    private var lastNetworkSample: NetworkTrafficSample?
+    private var trafficRecords: [String: DeviceTrafficRecord] = [:]
     private var isPopoverVisible = false
     private var isShuttingDown = false
     private var savedPhoneRotation: SavedPhoneRotation?
     private var rotationOperationTask: Task<Void, Never>?
     private var autoUsbTetheringHandledSerial: String?
+    private var lastConnectedTransportID: String?
+    private var consecutiveTunnelHealthFailures: Int = 0
 
     public init() {
         let tools = DexToolPaths.detect()
@@ -84,6 +89,7 @@ public final class DexStore {
         let gui = configBridge.loadGuiState()
         self.pinnedPackages = Array(gui.pinnedPackages.prefix(maxPinnedCount))
         self.customNames = gui.customNames
+        self.trafficRecords = configBridge.loadTrafficRecords()
 
         refreshCacheStats()
         observeSystemWake()
@@ -217,14 +223,16 @@ public final class DexStore {
         return apps.filter { $0.matches(query: q) }
     }
 
-    /// Background connection poll: only queries local `adb devices -l` (zero phone-side shell calls).
-    /// Polls every 3s while disconnected for quick plug-in detection, and every 10s while connected.
+    /// Background connection poll: queries local `adb devices -l` (zero phone-side shell calls),
+    /// and performs lightweight tunnel health checks while USB network sharing is active.
+    /// Polls every 3s while disconnected or sharing USB network, and every 10s when idle connected.
     public func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             await self?.refreshDevice(loadAppsIfNeeded: true)
             while !Task.isCancelled {
-                let delayNs: UInt64 = (self?.device == nil) ? 3_000_000_000 : 10_000_000_000
+                let needsFastCheck = (self?.device == nil) || (self?.usbTetheringStatus.isActive == true)
+                let delayNs: UInt64 = needsFastCheck ? 3_000_000_000 : 10_000_000_000
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { break }
                 await self?.pollConnectionLightweight()
@@ -241,13 +249,16 @@ public final class DexStore {
     }
 
     private func pollConnectionLightweight() async {
-        let connected = await adbService.detectConnectedSerial()
-        guard let (serial, transport) = connected else {
-            if device != nil {
+        let connected = await adbService.detectConnectedDevice()
+        guard let conn = connected else {
+            if device != nil || usbTetheringStatus != .inactive {
                 device = nil
                 lastLoadedSerial = nil
+                lastConnectedTransportID = nil
+                consecutiveTunnelHealthFailures = 0
                 lastCpuSample = nil
                 metrics = nil
+                resetNetworkTrafficState()
                 savedPhoneRotation = nil
                 autoUsbTetheringHandledSerial = nil
                 fileTransferStore.syncDevice(nil)
@@ -257,17 +268,65 @@ public final class DexStore {
             }
             return
         }
-        if device?.serial != serial || device?.transport != transport {
+
+        let connectionChanged =
+            device?.serial != conn.serial ||
+            device?.transport != conn.transport ||
+            (conn.transportID != nil && lastConnectedTransportID != nil && lastConnectedTransportID != conn.transportID)
+
+        if connectionChanged {
+            let shouldRebuildTethering =
+                device?.serial == conn.serial &&
+                conn.transport == .usb &&
+                usbTetheringStatus.isActive
+            lastConnectedTransportID = conn.transportID
+            consecutiveTunnelHealthFailures = 0
             await refreshDevice(loadAppsIfNeeded: true)
+            if shouldRebuildTethering,
+               device?.serial == conn.serial,
+               device?.transport == .usb,
+               !isTogglingUsbTethering {
+                setUsbTetheringEnabled(true, isAuto: true, forceRestart: true)
+            }
+            return
+        }
+
+        if lastConnectedTransportID == nil, let tid = conn.transportID {
+            lastConnectedTransportID = tid
+        }
+
+        // Runtime end-to-end health check while USB network sharing is active:
+        // catches silent `adb forward` loss or dead phone-side proxy and auto-recovers.
+        if case .active(let localPort, _, _, _) = usbTetheringStatus,
+           conn.transport == .usb,
+           !isTogglingUsbTethering {
+            let healthy = await usbTetheringService.isTunnelHealthy(serial: conn.serial, localPort: localPort)
+            if healthy {
+                consecutiveTunnelHealthFailures = 0
+            } else {
+                consecutiveTunnelHealthFailures += 1
+                if consecutiveTunnelHealthFailures >= 2,
+                   device?.serial == conn.serial,
+                   device?.transport == .usb,
+                   usbTetheringStatus.isActive,
+                   !isTogglingUsbTethering {
+                    consecutiveTunnelHealthFailures = 0
+                    setUsbTetheringEnabled(true, isAuto: true, forceRestart: true)
+                }
+            }
         }
     }
 
     public func refreshDevice(loadAppsIfNeeded: Bool = false) async {
+        let conn = await adbService.detectConnectedDevice()
         let detected = await adbService.detectDevice()
         self.device = detected
         fileTransferStore.syncDevice(detected)
 
         if let detected {
+            if conn?.serial == detected.serial {
+                lastConnectedTransportID = conn?.transportID
+            }
             if !isTogglingSleep {
                 isSystemAwake = detected.isSystemAwake
             }
@@ -275,8 +334,21 @@ public final class DexStore {
             if lastLoadedSerial != detected.serial {
                 lastCpuSample = nil
                 metrics = nil
+                resetNetworkTrafficState()
                 if savedPhoneRotation?.serial != detected.serial {
                     savedPhoneRotation = nil
+                }
+                if settings.homeLayout.showNetworkTraffic {
+                    let serial = detected.serial
+                    prepareTrafficRecordForDevice(serial: serial)
+                    Task { [weak self] in
+                        guard let self else { return }
+                        if let sample = await self.adbService.fetchNetworkTrafficSample(serial: serial),
+                           self.device?.serial == serial,
+                           self.lastNetworkSample == nil {
+                            self.ingestNetworkSample(sample, for: serial)
+                        }
+                    }
                 }
             }
             if loadAppsIfNeeded && (lastLoadedSerial != detected.serial || apps.isEmpty) {
@@ -290,8 +362,11 @@ public final class DexStore {
             }
         } else {
             lastLoadedSerial = nil
+            lastConnectedTransportID = nil
+            consecutiveTunnelHealthFailures = 0
             lastCpuSample = nil
             metrics = nil
+            resetNetworkTrafficState()
             savedPhoneRotation = nil
             autoUsbTetheringHandledSerial = nil
             syncClipboardState()
@@ -382,17 +457,87 @@ public final class DexStore {
         }
     }
 
+    private func resetNetworkTrafficState() {
+        lastNetworkSample = nil
+        networkTraffic = nil
+    }
+
+    private func prepareTrafficRecordForDevice(serial: String, now: Date = Date()) {
+        var record = trafficRecords[serial] ?? DeviceTrafficRecord(at: now)
+        let rolled = record.rolloverIfNeeded(at: now)
+        trafficRecords[serial] = record
+        if rolled {
+            configBridge.saveTrafficRecords(trafficRecords)
+        }
+        networkTraffic = NetworkTrafficMetrics(
+            downloadBytesPerSec: nil,
+            uploadBytesPerSec: nil,
+            daily: record.daily,
+            monthly: record.monthly,
+            dayKey: record.dayKey,
+            monthKey: record.monthKey
+        )
+    }
+
+    private func ingestNetworkSample(_ sample: NetworkTrafficSample, for serial: String) {
+        var record = trafficRecords[serial] ?? DeviceTrafficRecord(at: sample.timestamp)
+        let rolled = record.rolloverIfNeeded(at: sample.timestamp)
+
+        var downSpeed: Double?
+        var upSpeed: Double?
+        var hasDelta = false
+
+        if let prev = lastNetworkSample {
+            let dWifi = sample.wifi.delta(since: prev.wifi)
+            let dCell = sample.cellular.delta(since: prev.cellular)
+            let dOther = sample.other.delta(since: prev.other)
+            let dTotal = dWifi.adding(dCell).adding(dOther)
+            if dTotal.totalBytes > 0 {
+                record.recordDelta(wifi: dWifi, cellular: dCell, other: dOther, at: sample.timestamp)
+                hasDelta = true
+            }
+
+            let dt = sample.timestamp.timeIntervalSince(prev.timestamp)
+            let maxSpeedWindow: TimeInterval = settings.refreshIntervalSeconds > 0
+                ? max(Double(settings.refreshIntervalSeconds) * 3.0, 20.0)
+                : 3600.0
+            if dt >= 0.2 && dt <= maxSpeedWindow {
+                downSpeed = Double(dTotal.rxBytes) / dt
+                upSpeed = Double(dTotal.txBytes) / dt
+            }
+        }
+
+        lastNetworkSample = sample
+        trafficRecords[serial] = record
+        if hasDelta || rolled {
+            configBridge.saveTrafficRecords(trafficRecords)
+        }
+        networkTraffic = NetworkTrafficMetrics(
+            downloadBytesPerSec: downSpeed,
+            uploadBytesPerSec: upSpeed,
+            daily: record.daily,
+            monthly: record.monthly,
+            dayKey: record.dayKey,
+            monthKey: record.monthKey
+        )
+    }
+
     public func syncLiveSnapshot() async {
         guard let dev = device else { return }
         let includeMetrics = settings.homeLayout.hasVisibleMetrics
+        let includeTraffic = settings.homeLayout.showNetworkTraffic
         if !includeMetrics {
             lastCpuSample = nil
             metrics = nil
         }
+        if !includeTraffic {
+            resetNetworkTrafficState()
+        }
         let snapshot = await adbService.fetchLiveSnapshot(
             serial: dev.serial,
             previousCpuSample: lastCpuSample,
-            includeMetrics: includeMetrics
+            includeMetrics: includeMetrics,
+            includeNetworkTraffic: includeTraffic
         )
         guard device?.serial == dev.serial else { return }
         lastCpuSample = snapshot.cpuSample
@@ -416,6 +561,9 @@ public final class DexStore {
                 temperatureCelsius: snapshot.metrics.temperatureCelsius
             )
         }
+        if includeTraffic, let sample = snapshot.networkSample {
+            ingestNetworkSample(sample, for: dev.serial)
+        }
     }
 
     // MARK: - Settings
@@ -423,6 +571,7 @@ public final class DexStore {
     public func updateSettings(_ mutate: (inout AppSettings) -> Void) {
         let oldInterval = settings.refreshIntervalSeconds
         let oldShowMetrics = settings.homeLayout.hasVisibleMetrics
+        let oldShowTraffic = settings.homeLayout.showNetworkTraffic
         let oldAutoTether = settings.autoUsbTethering
         let oldUseVpn = settings.usbTetheringUsePhoneVpn
         let oldAutoProxy = settings.autoConfigureSystemProxy
@@ -430,7 +579,11 @@ public final class DexStore {
         mutate(&settings)
         configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
         syncClipboardState()
-        if isPopoverVisible && (oldInterval != settings.refreshIntervalSeconds || oldShowMetrics != settings.homeLayout.hasVisibleMetrics) {
+        if isPopoverVisible && (
+            oldInterval != settings.refreshIntervalSeconds ||
+            oldShowMetrics != settings.homeLayout.hasVisibleMetrics ||
+            oldShowTraffic != settings.homeLayout.showNetworkTraffic
+        ) {
             restartFastPollIfNeeded()
         }
         if !oldAutoTether && settings.autoUsbTethering,
@@ -534,8 +687,13 @@ public final class DexStore {
                     configureSystemProxy: autoProxy
                 ) { [weak self] in
                     Task { @MainActor [weak self] in
-                        guard let self, self.usbTetheringStatus.isActive else { return }
+                        guard let self,
+                              self.usbTetheringStatus.isActive || self.usbTetheringStatus.isStarting else {
+                            return
+                        }
                         self.usbTetheringStatus = .inactive
+                        self.isTogglingUsbTethering = false
+                        self.consecutiveTunnelHealthFailures = 0
                         if !self.isShuttingDown {
                             self.showTransientStatus("有线网络共享已断开，已还原系统代理")
                         }
@@ -545,10 +703,12 @@ public final class DexStore {
                     await self.usbTetheringService.stop()
                     self.usbTetheringStatus = .inactive
                     self.isTogglingUsbTethering = false
+                    self.consecutiveTunnelHealthFailures = 0
                     return
                 }
                 self.usbTetheringStatus = status
                 self.isTogglingUsbTethering = false
+                self.consecutiveTunnelHealthFailures = 0
                 let vpnLabel = useVpn ? "含手机 VPN" : "绕过 VPN 直连"
                 if case .active(_, _, let sysApplied, _) = status, sysApplied {
                     self.showTransientStatus("已共享手机网络（127.0.0.1:\(port) · \(vpnLabel)）")

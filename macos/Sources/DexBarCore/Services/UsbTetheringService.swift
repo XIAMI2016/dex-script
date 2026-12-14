@@ -11,6 +11,7 @@ public actor UsbTetheringService {
     private var proxyProcess: Process?
     private var savedProxySnapshots: [MacServiceProxySnapshot] = []
     private var isStopping = false
+    private var activeSessionID: UInt64 = 0
 
     public init(tools: DexToolPaths) {
         self.tools = tools
@@ -32,10 +33,14 @@ public actor UsbTetheringService {
 
         try await pushBinaryIfNeeded(serial: serial, localPath: localBinaryPath)
 
-        // Terminate any stale phone-side proxy process left over from a previous crash
+        // Terminate any stale phone-side proxy process left over from a previous crash/disconnect
+        // and wait briefly for @dexbar-proxy abstract socket release.
         _ = await ShellRunner.run(
             executable: tools.adbPath,
-            arguments: ["-s", serial, "shell", "pkill -x dexbar-proxy 2>/dev/null || true"],
+            arguments: [
+                "-s", serial, "shell",
+                "pkill -x dexbar-proxy 2>/dev/null || true; for i in 1 2 3 4 5; do pgrep -x dexbar-proxy >/dev/null 2>&1 || break; sleep 0.05; done; pkill -9 -x dexbar-proxy 2>/dev/null || true"
+            ],
             timeout: 4
         )
 
@@ -132,12 +137,15 @@ public actor UsbTetheringService {
             }
         }
 
+        activeSessionID &+= 1
+        let sessionID = activeSessionID
+
         proc.terminationHandler = { [weak self] _ in
             stdoutPipe.fileHandleForReading.readabilityHandler = nil
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             readyBox.fail(UsbTetheringError.proxyStartFailed("进程已退出"))
             Task { [weak self] in
-                await self?.handleProcessTerminated(onUnexpectedExit: onUnexpectedExit)
+                await self?.handleProcessTerminated(sessionID: sessionID, onUnexpectedExit: onUnexpectedExit)
             }
         }
 
@@ -176,10 +184,10 @@ public actor UsbTetheringService {
         }
         self.activeLocalPort = localPort
 
-        // Verify local TCP port accepts connections
+        // Verify end-to-end tunnel reaches phone-side dexbar-proxy via SOCKS5 handshake
         var reachable = false
-        for _ in 0..<6 {
-            if Self.probeLocalPort(localPort) {
+        for _ in 0..<8 {
+            if Self.probeSocks5Tunnel(port: localPort, timeoutMs: 800) {
                 reachable = true
                 break
             }
@@ -197,6 +205,14 @@ public actor UsbTetheringService {
             appliedServices = applied.appliedServices
         }
 
+        // Guard against cable disconnect or stop() racing while system proxy was being applied
+        guard self.activeSessionID == sessionID,
+              self.proxyProcess === proc,
+              proc.isRunning else {
+            await stop()
+            throw UsbTetheringError.proxyStartFailed("启动过程中连接已断开")
+        }
+
         return .active(
             localPort: localPort,
             usePhoneVpn: usePhoneVpn,
@@ -206,6 +222,7 @@ public actor UsbTetheringService {
     }
 
     public func stop() async {
+        activeSessionID &+= 1
         isStopping = true
         defer { isStopping = false }
 
@@ -246,8 +263,57 @@ public actor UsbTetheringService {
         }
     }
 
-    private func handleProcessTerminated(onUnexpectedExit: @escaping @Sendable () -> Void) async {
-        guard !isStopping, proxyProcess != nil else { return }
+    public func isTunnelHealthy(serial: String, localPort: Int) async -> Bool {
+        guard !isStopping,
+              activeSerial == serial,
+              activeLocalPort == localPort,
+              let proc = proxyProcess,
+              proc.isRunning else {
+            return false
+        }
+
+        let fwdRes = await ShellRunner.run(
+            executable: tools.adbPath,
+            arguments: ["forward", "--list"],
+            timeout: 3
+        )
+        guard fwdRes.exitCode == 0,
+              Self.parseForwardListHasMapping(
+                fwdRes.stdout,
+                serial: serial,
+                localPort: localPort,
+                socketName: abstractSocketName
+              ) else {
+            return false
+        }
+
+        return await Task.detached(priority: .utility) {
+            Self.probeSocks5Tunnel(port: localPort, timeoutMs: 1200)
+        }.value
+    }
+
+    public static func parseForwardListHasMapping(
+        _ output: String,
+        serial: String,
+        localPort: Int,
+        socketName: String = "dexbar-proxy"
+    ) -> Bool {
+        let expectedLocal = "tcp:\(localPort)"
+        let expectedRemote = "localabstract:\(socketName)"
+        for rawLine in output.components(separatedBy: .newlines) {
+            let parts = rawLine.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard parts.count >= 3 else { continue }
+            if String(parts[0]) == serial &&
+               String(parts[1]) == expectedLocal &&
+               String(parts[2]) == expectedRemote {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func handleProcessTerminated(sessionID: UInt64, onUnexpectedExit: @escaping @Sendable () -> Void) async {
+        guard !isStopping, activeSessionID == sessionID, proxyProcess != nil else { return }
         await stop()
         onUnexpectedExit()
     }
@@ -288,10 +354,22 @@ public actor UsbTetheringService {
         )
     }
 
-    private static func probeLocalPort(_ port: Int) -> Bool {
+    /// Performs an end-to-end SOCKS5 greeting handshake (`0x05 0x01 0x00` -> `0x05 0x00`)
+    /// through `127.0.0.1:<port>`. Unlike a bare TCP `connect()`, this confirms that `adb forward`
+    /// is actively routing to a live `dexbar-proxy` listening on the phone's abstract socket.
+    public static func probeSocks5Tunnel(port: Int, timeoutMs: Int = 1000) -> Bool {
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return false }
         defer { Darwin.close(fd) }
+
+        var tv = timeval(
+            tv_sec: timeoutMs / 1000,
+            tv_usec: __darwin_suseconds_t((timeoutMs % 1000) * 1000)
+        )
+        _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var noSigPipe: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 
         var addr = sockaddr_in()
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
@@ -299,11 +377,30 @@ public actor UsbTetheringService {
         addr.sin_port = in_port_t(UInt16(port).bigEndian)
         addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
 
-        let res = withUnsafePointer(to: &addr) { ptr in
+        let connRes = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
                 Darwin.connect(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        return res == 0
+        guard connRes == 0 else { return false }
+
+        let greeting: [UInt8] = [0x05, 0x01, 0x00]
+        let sent = greeting.withUnsafeBytes { buf in
+            Darwin.send(fd, buf.baseAddress, buf.count, 0)
+        }
+        guard sent == greeting.count else { return false }
+
+        var reply = [UInt8](repeating: 0, count: 2)
+        var totalRead = 0
+        while totalRead < 2 {
+            let n = reply.withUnsafeMutableBytes { buf in
+                Darwin.recv(fd, buf.baseAddress!.advanced(by: totalRead), 2 - totalRead, 0)
+            }
+            if n <= 0 {
+                return false
+            }
+            totalRead += n
+        }
+        return reply[0] == 0x05 && reply[1] == 0x00
     }
 }

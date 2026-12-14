@@ -19,7 +19,13 @@ struct PopoverRootView: View {
                     onRefresh: { store.manualRefreshMetrics() }
                 )
                 .padding(.horizontal, 14)
-                .padding(.bottom, 9)
+                .padding(.bottom, store.settings.homeLayout.showNetworkTraffic ? 6 : 9)
+            }
+
+            if store.device != nil && store.settings.homeLayout.showNetworkTraffic {
+                TopNetworkTrafficStripView(traffic: store.networkTraffic)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 9)
             }
 
             SearchBarView(
@@ -178,5 +184,85 @@ private struct TopPerformanceStripView: View {
         if value >= 44.0 { return .red }
         if value >= 40.0 { return .orange }
         return .primary
+    }
+}
+
+private struct TopNetworkTrafficStripView: View {
+    let traffic: NetworkTrafficMetrics?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("网络流量条")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize()
+
+            HStack(spacing: 5) {
+                speedLabel(prefix: "↓", value: traffic?.downloadBytesPerSec)
+                speedLabel(prefix: "↑", value: traffic?.uploadBytesPerSec)
+
+                Text("·")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.tertiary)
+
+                usageLabel(prefix: "日 ", bytes: traffic?.daily.total.totalBytes)
+                usageLabel(prefix: "月 ", bytes: traffic?.monthly.total.totalBytes)
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 4.5)
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.06))
+            )
+            .help(trafficTooltip)
+        }
+    }
+
+    private func speedLabel(prefix: String, value: Double?) -> some View {
+        let formatted = value.map { NetworkTrafficMetrics.formatSpeed($0) } ?? "--"
+        return Text("\(prefix)\(formatted)")
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private func usageLabel(prefix: String, bytes: UInt64?) -> some View {
+        let formatted = bytes.map { NetworkTrafficMetrics.formatBytes($0) } ?? "--"
+        return Text("\(prefix)\(formatted)")
+            .font(.system(size: 11, weight: .medium).monospacedDigit())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+    }
+
+    private var trafficTooltip: String {
+        guard let traffic else {
+            return "正在采集手机网络流量..."
+        }
+        return [
+            formatBucketSummary(
+                title: "今日（\(traffic.dayKey)）",
+                totals: traffic.daily
+            ),
+            formatBucketSummary(
+                title: "本月（\(traffic.monthKey)，每月 1 号重置）",
+                totals: traffic.monthly
+            )
+        ].joined(separator: "\n\n")
+    }
+
+    private func formatBucketSummary(title: String, totals: NetworkTrafficTotals) -> String {
+        let total = totals.total
+        var detailParts = [
+            "Wi-Fi \(NetworkTrafficMetrics.formatBytes(totals.wifi.totalBytes))",
+            "移动数据 \(NetworkTrafficMetrics.formatBytes(totals.cellular.totalBytes))"
+        ]
+        if totals.other.totalBytes > 0 {
+            detailParts.append("有线/其他 \(NetworkTrafficMetrics.formatBytes(totals.other.totalBytes))")
+        }
+        return "\(title)：\(NetworkTrafficMetrics.formatBytes(total.totalBytes))（↓\(NetworkTrafficMetrics.formatBytes(total.rxBytes)) / ↑\(NetworkTrafficMetrics.formatBytes(total.txBytes))）\n" + detailParts.joined(separator: " · ")
     }
 }

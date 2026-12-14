@@ -1,4 +1,5 @@
 import AppKit
+import DexBarCore
 import SwiftUI
 
 @main
@@ -16,7 +17,12 @@ struct DexBarApp: App {
         MenuBarExtra {
             PopoverRootView(store: store)
         } label: {
-            MenuBarIconView(isConnected: store.device != nil)
+            MenuBarIconView(
+                state: MenuBarIconState.resolve(
+                    isConnected: store.device != nil,
+                    usbTetheringStatus: store.usbTetheringStatus
+                )
+            )
         }
         .menuBarExtraStyle(.window)
 
@@ -35,22 +41,23 @@ struct DexBarApp: App {
 }
 
 private struct MenuBarIconView: View {
-    let isConnected: Bool
+    let state: MenuBarIconState
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
-            Image(systemName: "iphone")
+            Image(systemName: state.symbolName)
                 .font(.system(size: 14, weight: .regular))
-                .opacity(isConnected ? 1.0 : 0.45)
+                .opacity(state == .disconnected ? 0.45 : 1.0)
 
-            if isConnected {
+            if state != .disconnected {
                 Circle()
                     .fill(Color.green)
                     .frame(width: 5, height: 5)
-                    .offset(x: 2, y: -1)
+                    .offset(x: state == .sharingNetwork ? 1 : 2, y: -1)
             }
         }
-        .frame(width: 20, height: 18)
+        .frame(width: state == .sharingNetwork ? 24 : 20, height: 18)
+        .accessibilityLabel(state.accessibilityLabel)
     }
 }
 

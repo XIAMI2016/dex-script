@@ -67,6 +67,29 @@ public enum MacSystemProxyService {
         return MacServiceProxySnapshot(serviceName: service, web: web, secureWeb: secure, socks: socks)
     }
 
+    /// Strips any leftover endpoint pointing to DexBar's own managed proxy (`host:port`) from a
+    /// captured snapshot so `restoreSystemProxy` never re-enables a stale DexBar proxy on teardown.
+    public static func sanitizedSnapshot(
+        _ snapshot: MacServiceProxySnapshot,
+        managedHost: String,
+        managedPort: Int
+    ) -> MacServiceProxySnapshot {
+        func clean(_ endpoint: MacProxyEndpoint) -> MacProxyEndpoint {
+            let normalizedHost = endpoint.server.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let targetHost = managedHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if endpoint.enabled && normalizedHost == targetHost && endpoint.port == managedPort {
+                return MacProxyEndpoint(enabled: false, server: "", port: 0)
+            }
+            return endpoint
+        }
+        return MacServiceProxySnapshot(
+            serviceName: snapshot.serviceName,
+            web: clean(snapshot.web),
+            secureWeb: clean(snapshot.secureWeb),
+            socks: clean(snapshot.socks)
+        )
+    }
+
     public static func applySystemProxy(
         host: String = "127.0.0.1",
         port: Int
@@ -79,7 +102,8 @@ public enum MacSystemProxyService {
         let portStr = String(port)
 
         for service in services {
-            let snap = await captureSnapshot(for: service)
+            let rawSnap = await captureSnapshot(for: service)
+            let snap = sanitizedSnapshot(rawSnap, managedHost: host, managedPort: port)
             let webSet = await ShellRunner.run(
                 executable: networksetupPath,
                 arguments: ["-setwebproxy", service, host, portStr],

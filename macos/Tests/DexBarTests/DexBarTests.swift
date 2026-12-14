@@ -1,4 +1,5 @@
 import CoreGraphics
+import Darwin
 import DexBarCore
 import Foundation
 import XCTest
@@ -920,5 +921,261 @@ final class DexBarTests: XCTestCase {
         XCTAssertFalse(reloaded.usbTetheringUsePhoneVpn)
         XCTAssertFalse(reloaded.autoConfigureSystemProxy)
         XCTAssertEqual(reloaded.usbProxyPort, 10809)
+    }
+
+    func testClassifyNetworkInterfaceAndParseProcNetDev() {
+        XCTAssertEqual(AdbService.classifyNetworkInterface("wlan0"), .wifi)
+        XCTAssertEqual(AdbService.classifyNetworkInterface("wlan1"), .wifi)
+        XCTAssertEqual(AdbService.classifyNetworkInterface("rmnet_data7"), .cellular)
+        XCTAssertEqual(AdbService.classifyNetworkInterface("rmnet0"), .cellular)
+        XCTAssertEqual(AdbService.classifyNetworkInterface("ccmni0"), .cellular)
+        XCTAssertEqual(AdbService.classifyNetworkInterface("wwan0"), .cellular)
+        XCTAssertEqual(AdbService.classifyNetworkInterface("eth0"), .other)
+
+        for excluded in ["lo", "tun0", "rmnet_ipa0", "rmnet_ctl0", "v4-rmnet_data7", "clat4", "dummy0", "p2p0", "wifi-aware0", "usb0", "epdg0"] {
+            XCTAssertNil(AdbService.classifyNetworkInterface(excluded), "Expected \(excluded) to be excluded")
+        }
+
+        let procNetDev = """
+        Inter-|   Receive                                                |  Transmit
+         face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+            lo: 1085494644  159187    0    0    0     0          0         0 1085494644  159187    0    0    0     0       0          0
+        dummy0:       0       0    0    0    0     0          0         0     1260      18    0    0    0     0       0          0
+         wlan0:   12000      20    0    0    0     0          0         0     4000      10    0    0    0     0       0          0
+        rmnet_ipa0: 270105829  184523    0    0    0     0          0         0 117173603  183979    0    0    0     0       0          0
+        rmnet_data2:   69000     157    0    0    0     0          0         0   107141     307    0    0    0     0       0          0
+        rmnet_data7:3033454701  378112    0    2    0     0          0         0 114528015  297766    0    0    0     0       0          0
+          tun0: 265779846  551793    0    0    0     0          0         0 265539008  551820    0    5    0     0       0          0
+        """
+
+        let sample = AdbService.parseProcNetDev(procNetDev)
+        XCTAssertNotNil(sample)
+        XCTAssertEqual(sample?.wifi, NetworkTrafficCounters(rxBytes: 12000, txBytes: 4000))
+        XCTAssertEqual(sample?.cellular, NetworkTrafficCounters(rxBytes: 3_033_523_701, txBytes: 114_635_156))
+        XCTAssertEqual(sample?.other, .zero)
+        XCTAssertNil(AdbService.parseProcNetDev(""))
+    }
+
+    func testNetworkTrafficDeltaAndFormatting() throws {
+        let prev = NetworkTrafficCounters(rxBytes: 1000, txBytes: 500)
+        let curr = NetworkTrafficCounters(rxBytes: 3500, txBytes: 900)
+        XCTAssertEqual(curr.delta(since: prev), NetworkTrafficCounters(rxBytes: 2500, txBytes: 400))
+
+        // Counter reset should saturate at 0 instead of underflowing
+        let reset = NetworkTrafficCounters(rxBytes: 100, txBytes: 50)
+        XCTAssertEqual(reset.delta(since: curr), .zero)
+
+        XCTAssertEqual(NetworkTrafficMetrics.formatSpeed(0), "0 B/s")
+        XCTAssertEqual(NetworkTrafficMetrics.formatSpeed(512), "512 B/s")
+        XCTAssertEqual(NetworkTrafficMetrics.formatSpeed(1536), "1.5 KB/s")
+        XCTAssertEqual(NetworkTrafficMetrics.formatSpeed(256 * 1024), "256 KB/s")
+        XCTAssertEqual(NetworkTrafficMetrics.formatSpeed(2.5 * 1024 * 1024), "2.5 MB/s")
+        XCTAssertEqual(NetworkTrafficMetrics.formatBytes(512), "512 B")
+        XCTAssertEqual(NetworkTrafficMetrics.formatBytes(2048), "2.0 KB")
+        XCTAssertEqual(NetworkTrafficMetrics.formatBytes(15 * 1024 * 1024), "15.0 MB")
+        XCTAssertEqual(NetworkTrafficMetrics.formatBytes(2 * 1024 * 1024 * 1024), "2.00 GB")
+
+        // Legacy HomeLayoutSettings JSON without showNetworkTraffic should default to true
+        let legacyLayout = try JSONDecoder().decode(HomeLayoutSettings.self, from: Data("{\"showCpu\":true}".utf8))
+        XCTAssertTrue(legacyLayout.showNetworkTraffic)
+    }
+
+    func testDeviceTrafficRecordDailyAndMonthlyRolloverAndPersistence() throws {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
+
+        let dec31Morning = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 9, minute: 0))!
+        let dec31Evening = cal.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 20, minute: 0))!
+        let dec12 = cal.date(from: DateComponents(year: 2026, month: 12, day: 12, hour: 10, minute: 0))!
+        let jan01 = cal.date(from: DateComponents(year: 2027, month: 1, day: 1, hour: 0, minute: 5))!
+
+        var record = DeviceTrafficRecord(at: dec12, calendar: cal)
+        XCTAssertEqual(record.dayKey, "2026-12-12")
+        XCTAssertEqual(record.monthKey, "2026-12")
+
+        record.recordDelta(
+            wifi: NetworkTrafficCounters(rxBytes: 1000, txBytes: 200),
+            cellular: NetworkTrafficCounters(rxBytes: 500, txBytes: 100),
+            other: .zero,
+            at: dec12,
+            calendar: cal
+        )
+        XCTAssertEqual(record.daily.total.totalBytes, 1800)
+        XCTAssertEqual(record.monthly.total.totalBytes, 1800)
+
+        record.recordDelta(
+            wifi: NetworkTrafficCounters(rxBytes: 300, txBytes: 100),
+            cellular: .zero,
+            other: .zero,
+            at: dec31Morning,
+            calendar: cal
+        )
+        XCTAssertEqual(record.dayKey, "2026-12-31")
+        XCTAssertEqual(record.monthKey, "2026-12")
+        XCTAssertEqual(record.daily.total.totalBytes, 400)
+        XCTAssertEqual(record.monthly.total.totalBytes, 2200)
+
+        record.recordDelta(
+            wifi: .zero,
+            cellular: NetworkTrafficCounters(rxBytes: 600, txBytes: 200),
+            other: .zero,
+            at: dec31Evening,
+            calendar: cal
+        )
+        XCTAssertEqual(record.daily.total.totalBytes, 1200)
+        XCTAssertEqual(record.monthly.total.totalBytes, 3000)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-traffic-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let bridge = ConfigBridge(configDir: tmp)
+        bridge.saveTrafficRecords(["R5CX1234567": record])
+        var reloaded = bridge.loadTrafficRecords()["R5CX1234567"]
+        XCTAssertEqual(reloaded, record)
+
+        let rolled = reloaded?.rolloverIfNeeded(at: jan01, calendar: cal)
+        XCTAssertEqual(rolled, true)
+        XCTAssertEqual(reloaded?.dayKey, "2027-01-01")
+        XCTAssertEqual(reloaded?.monthKey, "2027-01")
+        XCTAssertEqual(reloaded?.daily, .zero)
+        XCTAssertEqual(reloaded?.monthly, .zero)
+    }
+
+    func testMenuBarIconStateResolution() {
+        let activeProxy = UsbProxyStatus.active(
+            localPort: 10808,
+            usePhoneVpn: true,
+            systemProxyApplied: true,
+            configuredServices: ["Wi-Fi"]
+        )
+
+        let disconnected = MenuBarIconState.resolve(isConnected: false, usbTetheringStatus: .inactive)
+        XCTAssertEqual(disconnected, .disconnected)
+        XCTAssertEqual(disconnected.symbolName, "iphone")
+
+        let connectedIdle = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: .inactive)
+        XCTAssertEqual(connectedIdle, .connected)
+        XCTAssertEqual(connectedIdle.symbolName, "iphone")
+
+        let connectedStarting = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: .starting)
+        XCTAssertEqual(connectedStarting, .connected)
+        XCTAssertEqual(connectedStarting.symbolName, "iphone")
+
+        let sharing = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: activeProxy)
+        XCTAssertEqual(sharing, .sharingNetwork)
+        XCTAssertEqual(sharing.symbolName, "iphone.radiowaves.left.and.right")
+
+        let disconnectedWithActive = MenuBarIconState.resolve(isConnected: false, usbTetheringStatus: activeProxy)
+        XCTAssertEqual(disconnectedWithActive, .disconnected)
+        XCTAssertEqual(disconnectedWithActive.symbolName, "iphone")
+    }
+
+    func testParsePreferredDeviceConnectionExtractsTransportID() {
+        let output = """
+        List of devices attached
+        192.168.1.8:41000      device product:e2q model:SM_S9260 transport_id:12
+        R5CX22TBNYT            device usb:17825792X product:e2qzcx model:SM_S9260 device:e2q transport_id:67
+        """
+        let conn = AdbService.parsePreferredDeviceConnection(output)
+        XCTAssertEqual(
+            conn,
+            AdbDeviceConnection(serial: "R5CX22TBNYT", transport: .usb, transportID: "67")
+        )
+
+        let replugged = """
+        List of devices attached
+        R5CX22TBNYT            device usb:17825792X product:e2qzcx model:SM_S9260 device:e2q transport_id:68
+        """
+        let conn2 = AdbService.parsePreferredDeviceConnection(replugged)
+        XCTAssertEqual(conn2?.serial, "R5CX22TBNYT")
+        XCTAssertEqual(conn2?.transport, .usb)
+        XCTAssertEqual(conn2?.transportID, "68")
+        XCTAssertNotEqual(conn?.transportID, conn2?.transportID)
+    }
+
+    func testParseForwardListHasMapping() {
+        let forwardList = """
+        R5CX22TBNYT tcp:53444 localabstract:scrcpy_0ddf3e72
+        R5CX22TBNYT tcp:10808 localabstract:dexbar-proxy
+        OTHERDEV tcp:10809 localabstract:dexbar-proxy
+        """
+        XCTAssertTrue(UsbTetheringService.parseForwardListHasMapping(
+            forwardList, serial: "R5CX22TBNYT", localPort: 10808
+        ))
+        XCTAssertFalse(UsbTetheringService.parseForwardListHasMapping(
+            forwardList, serial: "R5CX22TBNYT", localPort: 10809
+        ))
+        XCTAssertFalse(UsbTetheringService.parseForwardListHasMapping(
+            forwardList, serial: "OTHERDEV", localPort: 10808
+        ))
+        XCTAssertFalse(UsbTetheringService.parseForwardListHasMapping(
+            "", serial: "R5CX22TBNYT", localPort: 10808
+        ))
+    }
+
+    func testSanitizedProxySnapshotStripsManagedEndpoint() {
+        let dirty = MacServiceProxySnapshot(
+            serviceName: "Wi-Fi",
+            web: MacProxyEndpoint(enabled: true, server: "127.0.0.1", port: 10808),
+            secureWeb: MacProxyEndpoint(enabled: true, server: "127.0.0.1", port: 7897),
+            socks: MacProxyEndpoint(enabled: true, server: "127.0.0.1", port: 10808)
+        )
+        let cleaned = MacSystemProxyService.sanitizedSnapshot(dirty, managedHost: "127.0.0.1", managedPort: 10808)
+        XCTAssertEqual(cleaned.web, MacProxyEndpoint(enabled: false, server: "", port: 0))
+        XCTAssertEqual(cleaned.secureWeb, MacProxyEndpoint(enabled: true, server: "127.0.0.1", port: 7897))
+        XCTAssertEqual(cleaned.socks, MacProxyEndpoint(enabled: false, server: "", port: 0))
+    }
+
+    func testProbeSocks5TunnelAgainstLocalMockServer() throws {
+        func startMockServer(reply: [UInt8]?) throws -> (fd: Int32, port: Int, queue: DispatchQueue) {
+            let serverFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+            XCTAssertGreaterThanOrEqual(serverFD, 0)
+            var reuse: Int32 = 1
+            _ = setsockopt(serverFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = 0
+            addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+            let bindRes = withUnsafePointer(to: &addr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.bind(serverFD, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            XCTAssertEqual(bindRes, 0)
+            XCTAssertEqual(Darwin.listen(serverFD, 4), 0)
+
+            var boundAddr = sockaddr_in()
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            _ = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                    Darwin.getsockname(serverFD, sockPtr, &addrLen)
+                }
+            }
+            let port = Int(UInt16(bigEndian: boundAddr.sin_port))
+            let q = DispatchQueue(label: "test.mock.socks5.\(port)")
+            q.async {
+                let clientFD = Darwin.accept(serverFD, nil, nil)
+                guard clientFD >= 0 else { return }
+                defer { Darwin.close(clientFD) }
+                if let reply {
+                    var req = [UInt8](repeating: 0, count: 3)
+                    _ = Darwin.recv(clientFD, &req, req.count, 0)
+                    _ = reply.withUnsafeBytes { buf in
+                        Darwin.send(clientFD, buf.baseAddress, buf.count, 0)
+                    }
+                }
+            }
+            return (serverFD, port, q)
+        }
+
+        let healthyServer = try startMockServer(reply: [0x05, 0x00])
+        defer { Darwin.close(healthyServer.fd) }
+        XCTAssertTrue(UsbTetheringService.probeSocks5Tunnel(port: healthyServer.port, timeoutMs: 1000))
+
+        let deadServer = try startMockServer(reply: nil)
+        defer { Darwin.close(deadServer.fd) }
+        XCTAssertFalse(UsbTetheringService.probeSocks5Tunnel(port: deadServer.port, timeoutMs: 1000))
     }
 }

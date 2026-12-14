@@ -14,6 +14,18 @@ public struct PhoneRotationState: Equatable, Sendable {
     }
 }
 
+public struct AdbDeviceConnection: Equatable, Sendable {
+    public let serial: String
+    public let transport: DeviceTransport
+    public let transportID: String?
+
+    public init(serial: String, transport: DeviceTransport, transportID: String? = nil) {
+        self.serial = serial
+        self.transport = transport
+        self.transportID = transportID
+    }
+}
+
 public final class AdbService {
     public let tools: DexToolPaths
 
@@ -21,15 +33,22 @@ public final class AdbService {
         self.tools = tools
     }
 
-    /// Lightweight connection probe using only local `adb devices -l` (zero phone-side shell calls).
-    public func detectConnectedSerial() async -> (String, DeviceTransport)? {
+    /// Lightweight connection probe using only local `adb devices -l` (zero phone-side shell calls),
+    /// including `transport_id` so fast USB unplug/replug events are detected reliably.
+    public func detectConnectedDevice() async -> AdbDeviceConnection? {
         let devRes = await ShellRunner.run(
             executable: tools.adbPath,
             arguments: ["devices", "-l"],
             timeout: 5
         )
         guard devRes.exitCode == 0 else { return nil }
-        return Self.parsePreferredDevice(devRes.stdout)
+        return Self.parsePreferredDeviceConnection(devRes.stdout)
+    }
+
+    /// Lightweight connection probe using only local `adb devices -l` (zero phone-side shell calls).
+    public func detectConnectedSerial() async -> (String, DeviceTransport)? {
+        guard let conn = await detectConnectedDevice() else { return nil }
+        return (conn.serial, conn.transport)
     }
 
     public func detectDevice() async -> PhoneDevice? {
@@ -113,55 +132,62 @@ public final class AdbService {
         )
     }
 
-    /// Fetches physical screen power state, wakefulness, battery level, and optional CPU/RAM/temp metrics
-    /// in a single lightweight `adb shell` round-trip. Reads sysfs battery stats when available to avoid
-    /// unnecessary Binder IPC (`dumpsys battery`) and never invokes heavy `top`.
+    /// Fetches physical screen power state, wakefulness, battery level, optional CPU/RAM/temp metrics,
+    /// and optional `/proc/net/dev` network traffic counters in a single lightweight `adb shell` round-trip.
+    /// Reads sysfs battery stats when available to avoid unnecessary Binder IPC (`dumpsys battery`) and never invokes heavy `top`.
     public func fetchLiveSnapshot(
         serial: String,
         previousCpuSample: CpuSample?,
-        includeMetrics: Bool = true
+        includeMetrics: Bool = true,
+        includeNetworkTraffic: Bool = true
     ) async -> DevicePollSnapshot {
-        let script: String
+        var scriptLines: [String] = []
         if includeMetrics {
-            script = """
-            echo "---STAT---"
-            head -n 1 /proc/stat 2>/dev/null
-            echo "---LOAD---"
-            cat /proc/loadavg 2>/dev/null
-            echo "---NPROC---"
-            nproc 2>/dev/null
-            echo "---MEM---"
-            head -n 5 /proc/meminfo 2>/dev/null
-            echo "---BAT---"
-            CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-            TMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)
-            if [ -n "$CAP" ]; then
-              echo "level: $CAP"
-              [ -n "$TMP" ] && echo "temperature: $TMP"
-            else
-              dumpsys battery 2>/dev/null | grep -E "level:|temperature:"
-            fi
-            echo "---PWR---"
-            dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
-            echo "---SF---"
-            dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode="
-            """
+            scriptLines.append(contentsOf: [
+                #"echo "---STAT---""#,
+                "head -n 1 /proc/stat 2>/dev/null",
+                #"echo "---LOAD---""#,
+                "cat /proc/loadavg 2>/dev/null",
+                #"echo "---NPROC---""#,
+                "nproc 2>/dev/null",
+                #"echo "---MEM---""#,
+                "head -n 5 /proc/meminfo 2>/dev/null",
+                #"echo "---BAT---""#,
+                "CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)",
+                "TMP=$(cat /sys/class/power_supply/battery/temp 2>/dev/null)",
+                #"if [ -n "$CAP" ]; then"#,
+                #"  echo "level: $CAP""#,
+                #"  [ -n "$TMP" ] && echo "temperature: $TMP""#,
+                "else",
+                #"  dumpsys battery 2>/dev/null | grep -E "level:|temperature:""#,
+                "fi"
+            ])
         } else {
-            script = """
-            echo "---BAT---"
-            CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)
-            if [ -n "$CAP" ]; then
-              echo "level: $CAP"
-            else
-              dumpsys battery 2>/dev/null | grep -E "level:"
-            fi
-            echo "---PWR---"
-            dumpsys power 2>/dev/null | grep -m1 "mWakefulness="
-            echo "---SF---"
-            dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode="
-            """
+            scriptLines.append(contentsOf: [
+                #"echo "---BAT---""#,
+                "CAP=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null)",
+                #"if [ -n "$CAP" ]; then"#,
+                #"  echo "level: $CAP""#,
+                "else",
+                #"  dumpsys battery 2>/dev/null | grep -E "level:""#,
+                "fi"
+            ])
         }
+        if includeNetworkTraffic {
+            scriptLines.append(contentsOf: [
+                #"echo "---NET---""#,
+                "cat /proc/net/dev 2>/dev/null"
+            ])
+        }
+        scriptLines.append(contentsOf: [
+            #"echo "---PWR---""#,
+            #"dumpsys power 2>/dev/null | grep -m1 "mWakefulness=""#,
+            #"echo "---SF---""#,
+            #"dumpsys SurfaceFlinger 2>/dev/null | grep -m1 "powerMode=""#
+        ])
+        let script = scriptLines.joined(separator: "\n")
         let raw = await shell(serial: serial, [script], timeout: 4)
+        let sampledAt = Date()
         let sections = Self.parseSections(raw)
 
         let batSection = sections["BAT"] ?? ""
@@ -197,6 +223,10 @@ public final class AdbService {
             tempC = Self.parseBatteryTemperature(batSection)
         }
 
+        let networkSample: NetworkTrafficSample? = includeNetworkTraffic
+            ? Self.parseProcNetDev(sections["NET"] ?? "", timestamp: sampledAt)
+            : nil
+
         let metrics = DeviceMetrics(
             cpuPercent: cpuPercent,
             memoryUsedMB: mem?.usedMB,
@@ -209,8 +239,15 @@ public final class AdbService {
             isSystemAwake: awake,
             batteryLevel: batteryLevel,
             metrics: metrics,
-            cpuSample: currentSample
+            cpuSample: currentSample,
+            networkSample: networkSample
         )
+    }
+
+    /// Reads `/proc/net/dev` to establish a network traffic baseline when a device connects.
+    public func fetchNetworkTrafficSample(serial: String) async -> NetworkTrafficSample? {
+        let raw = await shell(serial: serial, ["cat /proc/net/dev 2>/dev/null"], timeout: 3)
+        return Self.parseProcNetDev(raw, timestamp: Date())
     }
 
     public func fetchApps(
@@ -364,9 +401,9 @@ public final class AdbService {
         return ids
     }
 
-    public static func parsePreferredDevice(_ output: String) -> (String, DeviceTransport)? {
-        var firstUSB: String?
-        var firstWiFi: String?
+    public static func parsePreferredDeviceConnection(_ output: String) -> AdbDeviceConnection? {
+        var firstUSB: AdbDeviceConnection?
+        var firstWiFi: AdbDeviceConnection?
 
         for rawLine in output.components(separatedBy: .newlines) {
             let line = rawLine.trimmingCharacters(in: .whitespaces)
@@ -374,17 +411,29 @@ public final class AdbService {
             let parts = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
             guard parts.count >= 2, parts[1] == "device" else { continue }
             let serial = String(parts[0])
+            let transportID = parts.dropFirst(2)
+                .first { $0.hasPrefix("transport_id:") }
+                .map { String($0.dropFirst("transport_id:".count)) }
             let isTCP = serial.contains(":") || serial.contains("._adb-tls-connect._tcp")
             if isTCP {
-                if firstWiFi == nil { firstWiFi = serial }
+                if firstWiFi == nil {
+                    firstWiFi = AdbDeviceConnection(serial: serial, transport: .wifi, transportID: transportID)
+                }
             } else {
-                if firstUSB == nil { firstUSB = serial }
+                if firstUSB == nil {
+                    firstUSB = AdbDeviceConnection(serial: serial, transport: .usb, transportID: transportID)
+                }
             }
         }
 
-        if let usb = firstUSB { return (usb, .usb) }
-        if let wifi = firstWiFi { return (wifi, .wifi) }
+        if let usb = firstUSB { return usb }
+        if let wifi = firstWiFi { return wifi }
         return nil
+    }
+
+    public static func parsePreferredDevice(_ output: String) -> (String, DeviceTransport)? {
+        guard let conn = parsePreferredDeviceConnection(output) else { return nil }
+        return (conn.serial, conn.transport)
     }
 
     public static func parseBatteryLevel(_ output: String) -> Int? {
@@ -559,6 +608,92 @@ public final class AdbService {
         let usedMB = used / 1024
         let pct = min(max(Int((Double(used) / Double(total) * 100.0).rounded()), 0), 100)
         return (usedMB, totalMB, pct)
+    }
+
+    /// Classifies an Android network interface from `/proc/net/dev` into Wi-Fi, Cellular, or Other.
+    /// Excludes loopback, VPN (`tun*`), Qualcomm IPA mux parent (`rmnet_ipa*`), 464XLAT (`v4-*`/`clat*`),
+    /// and virtual/tunnel interfaces to prevent double-counting.
+    public static func classifyNetworkInterface(_ rawName: String) -> NetworkTrafficBucket? {
+        let name = rawName
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+            .lowercased()
+        guard !name.isEmpty, name != "lo" else { return nil }
+
+        let excludedPrefixes = [
+            "dummy", "ifb", "tun", "tap", "wg", "ppp", "sit", "gre",
+            "ip_vti", "ip6_", "ip6tnl", "ip6gre", "tunl", "erspan",
+            "epdg", "p2p", "wifi-aware", "aware", "softap", "ap",
+            "v4-", "clat", "rmnet_ipa", "rmnet_ctl", "r_rmnet",
+            "bond", "br", "docker", "veth", "usb"
+        ]
+        if excludedPrefixes.contains(where: { name.hasPrefix($0) }) {
+            return nil
+        }
+
+        if name.hasPrefix("wlan") {
+            return .wifi
+        }
+        if name.hasPrefix("rmnet_data") || name.hasPrefix("ccmni") || name.hasPrefix("wwan") ||
+           name.hasPrefix("pdp") || name.hasPrefix("seth_lte") || name.hasPrefix("cell") ||
+           name.hasPrefix("cdma") || name.hasPrefix("gprs") {
+            return .cellular
+        }
+        if name.hasPrefix("rmnet") {
+            let suffix = name.dropFirst("rmnet".count)
+            if let first = suffix.first, first.isNumber {
+                return .cellular
+            }
+            return nil
+        }
+        if name.hasPrefix("eth") {
+            return .other
+        }
+        return nil
+    }
+
+    /// Parses `/proc/net/dev` and aggregates RX/TX byte counters by transport bucket.
+    public static func parseProcNetDev(_ output: String, timestamp: Date = Date()) -> NetworkTrafficSample? {
+        var wifiRx: UInt64 = 0
+        var wifiTx: UInt64 = 0
+        var cellRx: UInt64 = 0
+        var cellTx: UInt64 = 0
+        var otherRx: UInt64 = 0
+        var otherTx: UInt64 = 0
+        var sawValidRow = false
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            guard let colonIndex = rawLine.firstIndex(of: ":") else { continue }
+            let iface = String(rawLine[..<colonIndex])
+            let statsPart = rawLine[rawLine.index(after: colonIndex)...]
+            let fields = statsPart.split(whereSeparator: { $0 == " " || $0 == "\t" })
+            guard fields.count >= 9,
+                  let rx = UInt64(fields[0]),
+                  let tx = UInt64(fields[8]) else {
+                continue
+            }
+            sawValidRow = true
+            guard let bucket = classifyNetworkInterface(iface) else { continue }
+            switch bucket {
+            case .wifi:
+                wifiRx &+= rx
+                wifiTx &+= tx
+            case .cellular:
+                cellRx &+= rx
+                cellTx &+= tx
+            case .other:
+                otherRx &+= rx
+                otherTx &+= tx
+            }
+        }
+
+        guard sawValidRow else { return nil }
+        return NetworkTrafficSample(
+            wifi: NetworkTrafficCounters(rxBytes: wifiRx, txBytes: wifiTx),
+            cellular: NetworkTrafficCounters(rxBytes: cellRx, txBytes: cellTx),
+            other: NetworkTrafficCounters(rxBytes: otherRx, txBytes: otherTx),
+            timestamp: timestamp
+        )
     }
 
     private static func extractFirstInt(from line: String) -> Int? {
