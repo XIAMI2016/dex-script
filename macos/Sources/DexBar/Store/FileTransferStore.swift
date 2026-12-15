@@ -29,15 +29,26 @@ public final class FileTransferStore {
     public var storageInfo: PhoneStorageInfo?
     public var customShortcuts: [PhoneShortcutFolder] = []
     public var tasks: [FileTransferTask] = []
-    public var isTransferPanelExpanded: Bool = true
+    public var isTransferPanelExpanded: Bool = false
     public var defaultDownloadDirectory: URL
     public var thumbnails: [String: NSImage] = [:]
+
+    // Folder Sync & Rollback
+    public var syncPairs: [FolderSyncPair] = []
+    public var syncRollbacks: [UUID: FolderSyncRollbackRecord] = [:]
+    public var selectedSyncPairID: UUID?
+    public var activeSyncPairID: UUID?
+    public var syncProgress: FolderSyncProgress?
+    public var syncErrorByPairID: [UUID: String] = [:]
+    public var syncBannerByPairID: [UUID: String] = [:]
 
     public static let quickOpenMaxBytes: Int64 = 30 * 1024 * 1024
 
     public let fileService: AdbFileService
+    public let folderSyncService: FolderSyncService
     public let thumbnailService: PhoneThumbnailService
     private let configBridge: ConfigBridge?
+    private let syncBackupRootURL: URL
 
     private var activeSerial: String?
     private var isWindowVisible: Bool = false
@@ -45,6 +56,10 @@ public final class FileTransferStore {
     private var queueProcessorTask: Task<Void, Never>?
     private var currentTransferTask: Task<Void, Error>?
     private var currentTransferID: UUID?
+    private var syncBaselines: [UUID: FolderSyncBaseline] = [:]
+    private var activeSyncTask: Task<Void, Never>?
+    private var autoSyncTask: Task<Void, Never>?
+    private var autoSyncedSerial: String?
 
     private var thumbnailOrder: [String] = []
     private var thumbnailPendingQueue: [PhoneFileItem] = []
@@ -54,15 +69,21 @@ public final class FileTransferStore {
     private let maxInMemoryThumbnails = 200
 
     public init(tools: DexToolPaths, configBridge: ConfigBridge? = nil) {
-        self.fileService = AdbFileService(tools: tools)
+        let adbFileService = AdbFileService(tools: tools)
+        self.fileService = adbFileService
+        self.folderSyncService = FolderSyncService(fileService: adbFileService)
         self.thumbnailService = PhoneThumbnailService(tools: tools)
         self.configBridge = configBridge
+        self.syncBackupRootURL = tools.syncBackupDir
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
         self.defaultDownloadDirectory = downloads
         if let configBridge {
             let builtInPaths = Set(PhoneShortcutFolder.standardFolders.map(\.path))
             self.customShortcuts = configBridge.loadCustomFileShortcuts().filter { !builtInPaths.contains($0.path) }
+            self.syncPairs = configBridge.loadFolderSyncPairs()
+            self.syncBaselines = configBridge.loadFolderSyncBaselines()
+            self.syncRollbacks = configBridge.loadFolderSyncRollbacks()
         }
     }
 
@@ -229,6 +250,10 @@ public final class FileTransferStore {
             thumbnails.removeAll()
             thumbnailOrder.removeAll()
             cancelAllActiveTasks()
+            autoSyncTask?.cancel()
+            autoSyncTask = nil
+            autoSyncedSerial = nil
+            cancelActiveSync()
             return
         }
 
@@ -236,6 +261,9 @@ public final class FileTransferStore {
             Task {
                 await reloadAllForConnectedDevice()
             }
+        }
+        if let serial = newSerial {
+            scheduleAutoSyncIfNeeded(for: serial)
         }
     }
 
@@ -331,6 +359,7 @@ public final class FileTransferStore {
     // MARK: - Navigation
 
     public func navigate(to path: String, recordHistory: Bool = true) {
+        selectedSyncPairID = nil
         let normalized = AdbFileService.normalizeRemotePath(path)
         if recordHistory && normalized != currentPath {
             backStack.append(currentPath)
@@ -404,6 +433,13 @@ public final class FileTransferStore {
         }
         let all = try await fileService.listDirectory(serial: serial, path: path, showHidden: false)
         return all.filter(\.isDirectory)
+    }
+
+    public func createRemoteFolder(parentPath: String, name: String) async throws -> String {
+        guard let serial = activeSerial else {
+            throw AdbFileError.commandFailed("手机未连接")
+        }
+        return try await fileService.createDirectory(serial: serial, parentPath: parentPath, name: name)
     }
 
     public func copyCurrentPathToPasteboard() {
@@ -532,7 +568,6 @@ public final class FileTransferStore {
         }
 
         if added > 0 {
-            isTransferPanelExpanded = true
             processQueueIfNeeded()
         }
     }
@@ -557,7 +592,6 @@ public final class FileTransferStore {
             tasks.append(task)
         }
 
-        isTransferPanelExpanded = true
         processQueueIfNeeded()
     }
 
@@ -642,6 +676,9 @@ public final class FileTransferStore {
         }
         cancelPendingThumbnails()
         cancelAllActiveTasks()
+        autoSyncTask?.cancel()
+        autoSyncTask = nil
+        cancelActiveSync()
 
         if let activeTask = currentTransferTask {
             await withTaskGroup(of: Void.self) { group in
@@ -812,6 +849,357 @@ public final class FileTransferStore {
                 self?.bannerMessage = nil
             }
         }
+    }
+
+    // MARK: - Folder Sync & Rollback
+
+    public var selectedSyncPair: FolderSyncPair? {
+        guard let selectedSyncPairID else { return nil }
+        return syncPairs.first { $0.id == selectedSyncPairID }
+    }
+
+    public var isAnySyncRunning: Bool {
+        activeSyncPairID != nil
+    }
+
+    public func selectSyncPair(id: UUID?) {
+        selectedSyncPairID = id
+    }
+
+    @discardableResult
+    public func addSyncPair(
+        name: String,
+        macPath: String,
+        phonePath: String,
+        autoSyncEnabled: Bool = false,
+        autoSyncRule: AutoSyncRule = .macToPhone
+    ) -> FolderSyncPair {
+        let cleanMac = NSString(string: macPath.trimmingCharacters(in: .whitespacesAndNewlines)).expandingTildeInPath
+        let cleanPhone = AdbFileService.normalizeRemotePath(phonePath)
+        let trimmedName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalName = trimmedName.isEmpty
+            ? URL(fileURLWithPath: cleanMac).lastPathComponent
+            : trimmedName
+
+        let pair = FolderSyncPair(
+            name: finalName.isEmpty ? "同步目录" : finalName,
+            macPath: cleanMac,
+            phonePath: cleanPhone,
+            autoSyncEnabled: autoSyncEnabled,
+            autoSyncRule: autoSyncRule
+        )
+        syncPairs.append(pair)
+        selectedSyncPairID = pair.id
+        persistSyncPairs()
+        return pair
+    }
+
+    public func updateSyncPair(_ updated: FolderSyncPair) {
+        guard let idx = syncPairs.firstIndex(where: { $0.id == updated.id }) else { return }
+        var pair = updated
+        pair.macPath = NSString(string: updated.macPath.trimmingCharacters(in: .whitespacesAndNewlines)).expandingTildeInPath
+        pair.phonePath = AdbFileService.normalizeRemotePath(updated.phonePath)
+        let trimmedName = updated.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        pair.name = trimmedName.isEmpty ? URL(fileURLWithPath: pair.macPath).lastPathComponent : trimmedName
+        syncPairs[idx] = pair
+        persistSyncPairs()
+    }
+
+    public func deleteSyncPair(id: UUID) {
+        if activeSyncPairID == id {
+            cancelActiveSync()
+        }
+        syncPairs.removeAll { $0.id == id }
+        syncBaselines.removeValue(forKey: id)
+        syncRollbacks.removeValue(forKey: id)
+        syncErrorByPairID.removeValue(forKey: id)
+        syncBannerByPairID.removeValue(forKey: id)
+        if selectedSyncPairID == id {
+            selectedSyncPairID = nil
+        }
+        folderSyncService.removeAllBackups(pairID: id, backupRootURL: syncBackupRootURL)
+        persistSyncPairs()
+        persistSyncBaselines()
+        persistSyncRollbacks()
+    }
+
+    public func setAutoSync(pairID: UUID, enabled: Bool) {
+        guard let idx = syncPairs.firstIndex(where: { $0.id == pairID }) else { return }
+        syncPairs[idx].autoSyncEnabled = enabled
+        persistSyncPairs()
+    }
+
+    public func setAutoSyncRule(pairID: UUID, rule: AutoSyncRule) {
+        guard let idx = syncPairs.firstIndex(where: { $0.id == pairID }) else { return }
+        syncPairs[idx].autoSyncRule = rule
+        persistSyncPairs()
+    }
+
+    public func rollbackSnapshot(for pairID: UUID, target: SyncRollbackTarget) -> SyncRollbackSnapshot? {
+        guard let record = syncRollbacks[pairID] else { return nil }
+        switch target {
+        case .mac: return record.mac
+        case .phone: return record.phone
+        }
+    }
+
+    public func openMacFolderInFinder(path: String) {
+        let url = URL(fileURLWithPath: path)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.open(url)
+        } else {
+            syncErrorByPairID[selectedSyncPairID ?? UUID()] = "Mac 目录不存在：\(path)"
+        }
+    }
+
+    public func cancelActiveSync() {
+        activeSyncTask?.cancel()
+        activeSyncTask = nil
+        activeSyncPairID = nil
+        syncProgress = nil
+    }
+
+    public func triggerManualSync(pairID: UUID, direction: FolderSyncDirection) {
+        guard activeSyncTask == nil else { return }
+        guard let serial = activeSerial else {
+            syncErrorByPairID[pairID] = "请先连接手机后再执行同步"
+            return
+        }
+        guard syncPairs.contains(where: { $0.id == pairID }) else { return }
+
+        activeSyncTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runSingleSync(pairID: pairID, direction: direction, serial: serial, isAuto: false)
+            self.activeSyncTask = nil
+        }
+    }
+
+    public func triggerRollback(pairID: UUID, target: SyncRollbackTarget) {
+        guard activeSyncTask == nil else { return }
+        guard let pair = syncPairs.first(where: { $0.id == pairID }),
+              let snapshot = rollbackSnapshot(for: pairID, target: target),
+              !snapshot.isEmpty else {
+            return
+        }
+        if target == .phone && activeSerial == nil {
+            syncErrorByPairID[pairID] = "回档手机需要先连接设备"
+            return
+        }
+
+        let serial = activeSerial
+        activeSyncTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.activeSyncTask = nil
+                self.activeSyncPairID = nil
+                self.syncProgress = nil
+            }
+
+            self.activeSyncPairID = pairID
+            self.syncErrorByPairID.removeValue(forKey: pairID)
+            self.syncBannerByPairID.removeValue(forKey: pairID)
+            self.syncProgress = FolderSyncProgress(pairID: pairID, phase: "正在准备回档 \(target.displayName)…")
+
+            let baseline = self.syncBaselines[pairID] ?? FolderSyncBaseline()
+            let svc = self.folderSyncService
+            let backupRoot = self.syncBackupRootURL
+
+            do {
+                let updatedBaseline: FolderSyncBaseline
+                switch target {
+                case .mac:
+                    let reportProgress: @Sendable (FolderSyncProgress) -> Void = { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.syncProgress = progress
+                        }
+                    }
+                    updatedBaseline = try await Task.detached(priority: .userInitiated) {
+                        try svc.rollbackMac(
+                            pair: pair,
+                            snapshot: snapshot,
+                            backupRootURL: backupRoot,
+                            baseline: baseline,
+                            onProgress: reportProgress
+                        )
+                    }.value
+
+                case .phone:
+                    guard let serial else {
+                        throw AdbFileError.commandFailed("手机未连接")
+                    }
+                    updatedBaseline = try await svc.rollbackPhone(
+                        pair: pair,
+                        snapshot: snapshot,
+                        serial: serial,
+                        backupRootURL: backupRoot,
+                        baseline: baseline
+                    ) { [weak self] progress in
+                        Task { @MainActor [weak self] in
+                            self?.syncProgress = progress
+                        }
+                    }
+                }
+
+                self.syncBaselines[pairID] = updatedBaseline
+                var record = self.syncRollbacks[pairID] ?? FolderSyncRollbackRecord()
+                switch target {
+                case .mac: record.mac = nil
+                case .phone: record.phone = nil
+                }
+                if record.mac == nil && record.phone == nil {
+                    self.syncRollbacks.removeValue(forKey: pairID)
+                } else {
+                    self.syncRollbacks[pairID] = record
+                }
+                self.persistSyncBaselines()
+                self.persistSyncRollbacks()
+
+                let msg = "已回档 \(target.displayName)（恢复 \(snapshot.overwrittenFiles.count) 个覆盖文件，移除 \(snapshot.addedRelativePaths.count) 个新增文件）"
+                self.showSyncBanner(msg, for: pairID)
+                if let idx = self.syncPairs.firstIndex(where: { $0.id == pairID }) {
+                    self.syncPairs[idx].lastSyncAt = Date()
+                    self.syncPairs[idx].lastSyncSummary = "已回档 \(target.displayName)"
+                    self.persistSyncPairs()
+                }
+            } catch let err as AdbFileError where err == .cancelled {
+                self.showSyncBanner("已取消回档", for: pairID)
+            } catch is CancellationError {
+                self.showSyncBanner("已取消回档", for: pairID)
+            } catch {
+                self.syncErrorByPairID[pairID] = "回档失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func scheduleAutoSyncIfNeeded(for serial: String) {
+        guard autoSyncedSerial != serial else { return }
+        let enabledPairs = syncPairs.filter(\.autoSyncEnabled)
+        guard !enabledPairs.isEmpty else { return }
+
+        autoSyncTask?.cancel()
+        autoSyncTask = Task { [weak self] in
+            // Short debounce so ADB connection settles after plug-in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled, let self, self.activeSerial == serial else { return }
+            self.autoSyncedSerial = serial
+
+            // Wait briefly if a manual sync is already running
+            while self.activeSyncTask != nil && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+            guard !Task.isCancelled, self.activeSerial == serial else { return }
+
+            let pairsToRun = self.syncPairs.filter(\.autoSyncEnabled)
+            guard !pairsToRun.isEmpty else { return }
+
+            self.activeSyncTask = Task { [weak self] in
+                guard let self else { return }
+                for pair in pairsToRun {
+                    guard !Task.isCancelled, self.activeSerial == serial else { break }
+                    await self.runSingleSync(
+                        pairID: pair.id,
+                        direction: pair.autoSyncRule.syncDirection,
+                        serial: serial,
+                        isAuto: true
+                    )
+                }
+                self.activeSyncTask = nil
+            }
+            await self.activeSyncTask?.value
+        }
+    }
+
+    private func runSingleSync(
+        pairID: UUID,
+        direction: FolderSyncDirection,
+        serial: String,
+        isAuto: Bool
+    ) async {
+        guard let pair = syncPairs.first(where: { $0.id == pairID }) else { return }
+        activeSyncPairID = pairID
+        syncErrorByPairID.removeValue(forKey: pairID)
+        syncBannerByPairID.removeValue(forKey: pairID)
+        syncProgress = FolderSyncProgress(pairID: pairID, phase: isAuto ? "正在自动同步…" : "正在扫描目录…")
+
+        defer {
+            activeSyncPairID = nil
+            syncProgress = nil
+        }
+
+        let baseline = syncBaselines[pairID] ?? FolderSyncBaseline()
+        do {
+            let output = try await folderSyncService.executeSync(
+                pair: pair,
+                direction: direction,
+                serial: serial,
+                baseline: baseline,
+                backupRootURL: syncBackupRootURL
+            ) { [weak self] progress in
+                Task { @MainActor [weak self] in
+                    self?.syncProgress = progress
+                }
+            }
+
+            syncBaselines[pairID] = output.updatedBaseline
+            persistSyncBaselines()
+
+            if output.newMacRollback != nil || output.newPhoneRollback != nil {
+                var record = syncRollbacks[pairID] ?? FolderSyncRollbackRecord()
+                if let macSnap = output.newMacRollback {
+                    record.mac = macSnap
+                }
+                if let phoneSnap = output.newPhoneRollback {
+                    record.phone = phoneSnap
+                }
+                syncRollbacks[pairID] = record
+                persistSyncRollbacks()
+            }
+
+            let summary = output.result.summaryText
+            if let idx = syncPairs.firstIndex(where: { $0.id == pairID }) {
+                syncPairs[idx].lastSyncAt = Date()
+                syncPairs[idx].lastSyncSummary = summary
+                persistSyncPairs()
+            }
+
+            if !output.result.failedFiles.isEmpty {
+                syncErrorByPairID[pairID] = "部分文件同步失败（\(output.result.failedFiles.count) 个）：\(output.result.failedFiles.first ?? "")"
+            } else {
+                let prefix = isAuto ? "自动同步完成：" : "同步完成："
+                showSyncBanner("\(prefix)\(summary)", for: pairID)
+                if isWindowVisible && output.result.uploadedCount > 0 {
+                    storageInfo = await fileService.fetchStorageInfo(serial: serial)
+                }
+            }
+        } catch let err as AdbFileError where err == .cancelled {
+            showSyncBanner("已取消同步", for: pairID)
+        } catch is CancellationError {
+            showSyncBanner("已取消同步", for: pairID)
+        } catch {
+            syncErrorByPairID[pairID] = "同步失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func showSyncBanner(_ message: String, for pairID: UUID) {
+        syncBannerByPairID[pairID] = message
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if self?.syncBannerByPairID[pairID] == message {
+                self?.syncBannerByPairID.removeValue(forKey: pairID)
+            }
+        }
+    }
+
+    private func persistSyncPairs() {
+        configBridge?.saveFolderSyncPairs(syncPairs)
+    }
+
+    private func persistSyncBaselines() {
+        configBridge?.saveFolderSyncBaselines(syncBaselines)
+    }
+
+    private func persistSyncRollbacks() {
+        configBridge?.saveFolderSyncRollbacks(syncRollbacks)
     }
 
     public static func uniqueLocalURL(

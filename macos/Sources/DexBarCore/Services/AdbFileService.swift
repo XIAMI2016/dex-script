@@ -89,6 +89,42 @@ public final class AdbFileService: Sendable {
         return Set(lines)
     }
 
+    public func ensureRemoteDirectory(serial: String, path: String) async throws {
+        let normalized = Self.normalizeRemotePath(path)
+        let res = await ShellRunner.run(
+            executable: tools.adbPath,
+            arguments: ["-s", serial, "shell", "mkdir -p \(Self.shellQuote(normalized))"],
+            timeout: 10
+        )
+        guard res.exitCode == 0 else {
+            throw AdbFileError.commandFailed(Self.extractErrorMessage(stdout: res.stdout, stderr: res.stderr))
+        }
+    }
+
+    public func listFilesRecursively(serial: String, rootPath: String) async throws -> [SyncFileEntry] {
+        let normalized = Self.normalizeRemotePath(rootPath)
+        let q = Self.shellQuote(normalized)
+        // If directory doesn't exist yet, return empty cleanly so first sync can create it.
+        let cmd = "if [ ! -d \(q) ]; then echo '__DEXBAR_MISSING__'; else find \(q) -type f -exec stat -c '%Y|%s|%n' {} + 2>/dev/null; fi"
+        let res = await ShellRunner.run(
+            executable: tools.adbPath,
+            arguments: ["-s", serial, "shell", cmd],
+            timeout: 30
+        )
+        if Task.isCancelled {
+            throw AdbFileError.cancelled
+        }
+        let cleaned = res.stdout.replacingOccurrences(of: "\r", with: "")
+        if cleaned.trimmingCharacters(in: .whitespacesAndNewlines) == "__DEXBAR_MISSING__" {
+            return []
+        }
+        if res.exitCode != 0 && cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let err = Self.extractErrorMessage(stdout: res.stdout, stderr: res.stderr)
+            throw AdbFileError.commandFailed(err)
+        }
+        return Self.parseRecursiveStatOutput(cleaned, rootPath: normalized)
+    }
+
     // MARK: - Transfer Operations
 
     private final class ProgressLineBuffer: @unchecked Sendable {
@@ -385,6 +421,44 @@ public final class AdbFileService: Sendable {
             }
             return lhs.name.localizedStandardCompare(rhs.name) == .orderedAscending
         }
+    }
+
+    public static func parseRecursiveStatOutput(_ output: String, rootPath: String) -> [SyncFileEntry] {
+        let normalizedRoot = normalizeRemotePath(rootPath)
+        let prefix = normalizedRoot == "/" ? "/" : normalizedRoot + "/"
+        var entries: [SyncFileEntry] = []
+
+        for rawLine in output.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            guard !line.isEmpty else { continue }
+            guard let firstBar = line.firstIndex(of: "|") else { continue }
+            let afterFirst = line.index(after: firstBar)
+            guard afterFirst < line.endIndex,
+                  let secondBar = line[afterFirst...].firstIndex(of: "|") else { continue }
+
+            let mtimeStr = String(line[..<firstBar]).trimmingCharacters(in: .whitespaces)
+            let sizeStr = String(line[afterFirst..<secondBar]).trimmingCharacters(in: .whitespaces)
+            let fullPath = String(line[line.index(after: secondBar)...])
+
+            guard let mtime = Int64(mtimeStr),
+                  let size = Int64(sizeStr),
+                  fullPath.hasPrefix(prefix) else {
+                continue
+            }
+
+            let relative = String(fullPath.dropFirst(prefix.count))
+            guard !relative.isEmpty, !FolderSyncService.shouldIgnore(relativePath: relative) else {
+                continue
+            }
+
+            entries.append(SyncFileEntry(
+                relativePath: relative,
+                sizeBytes: max(0, size),
+                modifiedEpoch: mtime
+            ))
+        }
+
+        return entries.sorted { $0.relativePath < $1.relativePath }
     }
 
     public static func parseAdbProgress(_ chunk: String) -> Double? {

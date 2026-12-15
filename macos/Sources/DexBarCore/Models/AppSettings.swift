@@ -117,6 +117,10 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
     public var showMemory: Bool
     public var showTemperature: Bool
     public var showNetworkTraffic: Bool
+    public var showUsbTetheringButton: Bool
+    public var showFileTransferButton: Bool
+    public var showMirrorButton: Bool
+    public var showDexButton: Bool
     public var showSleepToggle: Bool
     public var showScreenPowerButton: Bool
     public var showLandscapeToggle: Bool
@@ -128,6 +132,10 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showMemory: Bool = true,
         showTemperature: Bool = true,
         showNetworkTraffic: Bool = true,
+        showUsbTetheringButton: Bool = true,
+        showFileTransferButton: Bool = true,
+        showMirrorButton: Bool = true,
+        showDexButton: Bool = true,
         showSleepToggle: Bool = true,
         showScreenPowerButton: Bool = true,
         showLandscapeToggle: Bool = true,
@@ -138,6 +146,10 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         self.showMemory = showMemory
         self.showTemperature = showTemperature
         self.showNetworkTraffic = showNetworkTraffic
+        self.showUsbTetheringButton = showUsbTetheringButton
+        self.showFileTransferButton = showFileTransferButton
+        self.showMirrorButton = showMirrorButton
+        self.showDexButton = showDexButton
         self.showSleepToggle = showSleepToggle
         self.showScreenPowerButton = showScreenPowerButton
         self.showLandscapeToggle = showLandscapeToggle
@@ -155,6 +167,10 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showMemory = try c.decodeIfPresent(Bool.self, forKey: .showMemory) ?? true
         showTemperature = try c.decodeIfPresent(Bool.self, forKey: .showTemperature) ?? true
         showNetworkTraffic = try c.decodeIfPresent(Bool.self, forKey: .showNetworkTraffic) ?? true
+        showUsbTetheringButton = try c.decodeIfPresent(Bool.self, forKey: .showUsbTetheringButton) ?? true
+        showFileTransferButton = try c.decodeIfPresent(Bool.self, forKey: .showFileTransferButton) ?? true
+        showMirrorButton = try c.decodeIfPresent(Bool.self, forKey: .showMirrorButton) ?? true
+        showDexButton = try c.decodeIfPresent(Bool.self, forKey: .showDexButton) ?? true
         showSleepToggle = try c.decodeIfPresent(Bool.self, forKey: .showSleepToggle) ?? true
         showScreenPowerButton = try c.decodeIfPresent(Bool.self, forKey: .showScreenPowerButton) ?? true
         showLandscapeToggle = try c.decodeIfPresent(Bool.self, forKey: .showLandscapeToggle) ?? true
@@ -203,6 +219,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var dockAppIcon: Bool
     public var autoSwitchAsciiInput: Bool
     public var clipboardSyncMode: ClipboardSyncMode
+    public var smsNotificationEnabled: Bool
     public var autoUsbTethering: Bool
     public var usbTetheringUsePhoneVpn: Bool
     public var autoConfigureSystemProxy: Bool
@@ -244,6 +261,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dockAppIcon: Bool = true,
         autoSwitchAsciiInput: Bool = true,
         clipboardSyncMode: ClipboardSyncMode = .bidirectional,
+        smsNotificationEnabled: Bool = true,
         autoUsbTethering: Bool = false,
         usbTetheringUsePhoneVpn: Bool = true,
         autoConfigureSystemProxy: Bool = true,
@@ -266,6 +284,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.dockAppIcon = dockAppIcon
         self.autoSwitchAsciiInput = autoSwitchAsciiInput
         self.clipboardSyncMode = clipboardSyncMode
+        self.smsNotificationEnabled = smsNotificationEnabled
         self.autoUsbTethering = autoUsbTethering
         self.usbTetheringUsePhoneVpn = usbTetheringUsePhoneVpn
         self.autoConfigureSystemProxy = autoConfigureSystemProxy
@@ -307,7 +326,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         case muteAudio, dpi, restartOnLaunch, appCloseBehavior, keepAppOnClose
         case performancePreset, maxFps, usbBitrateMbps, wifiBitrateMbps
         case landscapeResolution, dexResolution
-        case singleInstance, dockAppIcon, autoSwitchAsciiInput, clipboardSyncMode
+        case singleInstance, dockAppIcon, autoSwitchAsciiInput, clipboardSyncMode, smsNotificationEnabled
         case autoUsbTethering, usbTetheringUsePhoneVpn, autoConfigureSystemProxy, usbProxyPort
         case stayAwake, refreshIntervalSeconds, homeLayout
     }
@@ -333,6 +352,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         dockAppIcon = try c.decodeIfPresent(Bool.self, forKey: .dockAppIcon) ?? true
         autoSwitchAsciiInput = try c.decodeIfPresent(Bool.self, forKey: .autoSwitchAsciiInput) ?? true
         clipboardSyncMode = try c.decodeIfPresent(ClipboardSyncMode.self, forKey: .clipboardSyncMode) ?? .bidirectional
+        smsNotificationEnabled = try c.decodeIfPresent(Bool.self, forKey: .smsNotificationEnabled) ?? true
         autoUsbTethering = try c.decodeIfPresent(Bool.self, forKey: .autoUsbTethering) ?? false
         usbTetheringUsePhoneVpn = try c.decodeIfPresent(Bool.self, forKey: .usbTetheringUsePhoneVpn) ?? true
         autoConfigureSystemProxy = try c.decodeIfPresent(Bool.self, forKey: .autoConfigureSystemProxy) ?? true
@@ -359,6 +379,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         try c.encode(dockAppIcon, forKey: .dockAppIcon)
         try c.encode(autoSwitchAsciiInput, forKey: .autoSwitchAsciiInput)
         try c.encode(clipboardSyncMode, forKey: .clipboardSyncMode)
+        try c.encode(smsNotificationEnabled, forKey: .smsNotificationEnabled)
         try c.encode(autoUsbTethering, forKey: .autoUsbTethering)
         try c.encode(usbTetheringUsePhoneVpn, forKey: .usbTetheringUsePhoneVpn)
         try c.encode(autoConfigureSystemProxy, forKey: .autoConfigureSystemProxy)

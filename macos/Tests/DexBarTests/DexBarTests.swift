@@ -993,6 +993,7 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(record.dayKey, "2026-12-12")
         XCTAssertEqual(record.monthKey, "2026-12")
 
+        // Accumulate on Dec 12
         record.recordDelta(
             wifi: NetworkTrafficCounters(rxBytes: 1000, txBytes: 200),
             cellular: NetworkTrafficCounters(rxBytes: 500, txBytes: 100),
@@ -1003,6 +1004,7 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(record.daily.total.totalBytes, 1800)
         XCTAssertEqual(record.monthly.total.totalBytes, 1800)
 
+        // Cross into Dec 31 (same month): daily resets, monthly keeps Dec 12 + adds Dec 31
         record.recordDelta(
             wifi: NetworkTrafficCounters(rxBytes: 300, txBytes: 100),
             cellular: .zero,
@@ -1015,6 +1017,7 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(record.daily.total.totalBytes, 400)
         XCTAssertEqual(record.monthly.total.totalBytes, 2200)
 
+        // Same day later: both accumulate
         record.recordDelta(
             wifi: .zero,
             cellular: NetworkTrafficCounters(rxBytes: 600, txBytes: 200),
@@ -1025,6 +1028,7 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(record.daily.total.totalBytes, 1200)
         XCTAssertEqual(record.monthly.total.totalBytes, 3000)
 
+        // Persist and reload via ConfigBridge
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-traffic-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: tmp) }
         let bridge = ConfigBridge(configDir: tmp)
@@ -1032,6 +1036,7 @@ final class DexBarTests: XCTestCase {
         var reloaded = bridge.loadTrafficRecords()["R5CX1234567"]
         XCTAssertEqual(reloaded, record)
 
+        // Cross into Jan 1st (new month): both daily and monthly reset!
         let rolled = reloaded?.rolloverIfNeeded(at: jan01, calendar: cal)
         XCTAssertEqual(rolled, true)
         XCTAssertEqual(reloaded?.dayKey, "2027-01-01")
@@ -1064,9 +1069,287 @@ final class DexBarTests: XCTestCase {
         XCTAssertEqual(sharing, .sharingNetwork)
         XCTAssertEqual(sharing.symbolName, "iphone.radiowaves.left.and.right")
 
+        // Defensive check: disconnected always resolves to .disconnected even if proxy state lags
         let disconnectedWithActive = MenuBarIconState.resolve(isConnected: false, usbTetheringStatus: activeProxy)
         XCTAssertEqual(disconnectedWithActive, .disconnected)
         XCTAssertEqual(disconnectedWithActive.symbolName, "iphone")
+    }
+
+    func testSmsNotificationLogcatAndDefaultPackageParsing() {
+        let samsungLine = "12-14 10:53:40.171 29055 29055 I notification_enqueue: [10123,18532,com.samsung.android.messaging,123,com.samsung.android.messaging:MESSAGE_RECEIVED:979,0,Notification(channel=CHANNEL_ID_SMS_MMS),0,1,NULL]"
+        XCTAssertEqual(
+            SmsNotificationParser.parseNotificationEnqueuePackage(line: samsungLine),
+            "com.samsung.android.messaging"
+        )
+
+        let systemUiLine = "12-14 10:51:57.129 29055 29055 I notification_enqueue: [10044,30058,com.android.systemui,2114586824,tag_battery_protection,-1,Notification(channel=CHR),1,1,NULL]"
+        XCTAssertEqual(
+            SmsNotificationParser.parseNotificationEnqueuePackage(line: systemUiLine),
+            "com.android.systemui"
+        )
+        XCTAssertNil(SmsNotificationParser.parseNotificationEnqueuePackage(line: "12-14 10:53:40.179 29055 29055 I notification_cancel: [10123,18532,com.samsung.android.messaging]"))
+
+        XCTAssertTrue(SmsNotificationParser.isSmsPackage("com.samsung.android.messaging", defaultSmsPackage: nil))
+        XCTAssertTrue(SmsNotificationParser.isSmsPackage("com.custom.sms", defaultSmsPackage: "com.custom.sms"))
+        XCTAssertFalse(SmsNotificationParser.isSmsPackage("com.android.systemui", defaultSmsPackage: "com.samsung.android.messaging"))
+
+        XCTAssertEqual(
+            SmsNotificationParser.parseDefaultSmsPackage(roleOutput: "com.samsung.android.messaging\n", secureSettingOutput: "null\n"),
+            "com.samsung.android.messaging"
+        )
+        XCTAssertEqual(
+            SmsNotificationParser.parseDefaultSmsPackage(roleOutput: "\n", secureSettingOutput: "com.google.android.apps.messaging\n"),
+            "com.google.android.apps.messaging"
+        )
+        XCTAssertNil(SmsNotificationParser.parseDefaultSmsPackage(roleOutput: "null", secureSettingOutput: "null"))
+        XCTAssertEqual(SmsNotificationParser.parseLatestSmsId("Row: 0 _id=4380\n"), 4380)
+        XCTAssertNil(SmsNotificationParser.parseLatestSmsId("No result found.\n"))
+    }
+
+    func testSmsContentQueryParsingAndSettingsPersistence() throws {
+        XCTAssertEqual(
+            SmsNotificationParser.parseContentQueryOutput("No result found.\n", smsPackageName: "com.samsung.android.messaging"),
+            []
+        )
+
+        let rawOutput = """
+        Row: 0 _id=4380, address=106550107299727, date=1797216819529, body=【网商银行】验证码 123456, 利率=4.8%
+        第二行内容，包含逗号, 和等号=测试
+        Row: 1 _id=4381, address=10086, date=1797216900000, body=您的话费余额充足
+        """
+        let parsed = SmsNotificationParser.parseContentQueryOutput(rawOutput, smsPackageName: "com.samsung.android.messaging")
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0].id, 4380)
+        XCTAssertEqual(parsed[0].sender, "106550107299727")
+        XCTAssertEqual(parsed[0].timestampMs, 1797216819529)
+        XCTAssertEqual(parsed[0].body, "【网商银行】验证码 123456, 利率=4.8%\n第二行内容，包含逗号, 和等号=测试")
+        XCTAssertEqual(parsed[0].notificationTitle, "短信 · 106550107299727")
+        XCTAssertEqual(parsed[1].id, 4381)
+        XCTAssertEqual(parsed[1].sender, "10086")
+        XCTAssertEqual(parsed[1].body, "您的话费余额充足")
+
+        // Legacy AppSettings JSON without smsNotificationEnabled should default to true
+        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data("{\"muteAudio\":false}".utf8))
+        XCTAssertTrue(legacyDecoded.smsNotificationEnabled)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-sms-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let bridge = ConfigBridge(configDir: tmp)
+        var settings = AppSettings()
+        settings.smsNotificationEnabled = false
+        bridge.saveSettings(settings, pinnedPackages: [], customNames: [:])
+        XCTAssertFalse(bridge.loadSettings().smsNotificationEnabled)
+    }
+
+    func testParseRecursiveStatOutput() {
+        let output = """
+        1700000100|1024|/sdcard/Notes/hello world.md
+        1700000200|2048|/sdcard/Notes/sub/doc.txt
+        1700000300|512|/sdcard/Notes/.DS_Store
+        1700000400|256|/sdcard/Notes/sub/._appledouble
+        invalid-line
+        """
+        let parsed = AdbFileService.parseRecursiveStatOutput(output, rootPath: "/sdcard/Notes/")
+        XCTAssertEqual(parsed.count, 2)
+        XCTAssertEqual(parsed[0], SyncFileEntry(relativePath: "hello world.md", sizeBytes: 1024, modifiedEpoch: 1700000100))
+        XCTAssertEqual(parsed[1], SyncFileEntry(relativePath: "sub/doc.txt", sizeBytes: 2048, modifiedEpoch: 1700000200))
+    }
+
+    func testFolderSyncPlanMacToPhone() {
+        let macRoot = URL(fileURLWithPath: "/tmp/mac-sync")
+        let phoneRoot = "/sdcard/Sync"
+        let macFiles: [String: SyncFileEntry] = [
+            "new-on-mac.md": SyncFileEntry(relativePath: "new-on-mac.md", sizeBytes: 100, modifiedEpoch: 2000),
+            "updated-on-mac.md": SyncFileEntry(relativePath: "updated-on-mac.md", sizeBytes: 150, modifiedEpoch: 2050),
+            "same-tolerance.md": SyncFileEntry(relativePath: "same-tolerance.md", sizeBytes: 300, modifiedEpoch: 2001)
+        ]
+        let phoneFiles: [String: SyncFileEntry] = [
+            "updated-on-mac.md": SyncFileEntry(relativePath: "updated-on-mac.md", sizeBytes: 120, modifiedEpoch: 2000),
+            "same-tolerance.md": SyncFileEntry(relativePath: "same-tolerance.md", sizeBytes: 300, modifiedEpoch: 2000),
+            "phone-only.md": SyncFileEntry(relativePath: "phone-only.md", sizeBytes: 50, modifiedEpoch: 2000)
+        ]
+
+        let (actions, skipped) = FolderSyncService.buildPlan(
+            macFiles: macFiles,
+            phoneFiles: phoneFiles,
+            baseline: FolderSyncBaseline(),
+            direction: .macToPhone,
+            macRoot: macRoot,
+            phoneRoot: phoneRoot
+        )
+
+        XCTAssertEqual(skipped, 2) // same-tolerance.md + phone-only.md (safe no-delete)
+        XCTAssertEqual(actions.count, 2)
+        if case .upload(let rel, _, _, _, let overwrites, _) = actions[0] {
+            XCTAssertEqual(rel, "new-on-mac.md")
+            XCTAssertFalse(overwrites)
+        } else {
+            XCTFail("Expected upload for new-on-mac.md")
+        }
+        if case .upload(let rel, _, _, _, let overwrites, let existingEpoch) = actions[1] {
+            XCTAssertEqual(rel, "updated-on-mac.md")
+            XCTAssertTrue(overwrites)
+            XCTAssertEqual(existingEpoch, 2000)
+        } else {
+            XCTFail("Expected overwrite upload for updated-on-mac.md")
+        }
+    }
+
+    func testFolderSyncPlanPhoneToMac() {
+        let macRoot = URL(fileURLWithPath: "/tmp/mac-sync")
+        let phoneRoot = "/sdcard/Sync"
+        let macFiles: [String: SyncFileEntry] = [
+            "mac-only.md": SyncFileEntry(relativePath: "mac-only.md", sizeBytes: 100, modifiedEpoch: 2000),
+            "updated-on-phone.md": SyncFileEntry(relativePath: "updated-on-phone.md", sizeBytes: 120, modifiedEpoch: 2000)
+        ]
+        let phoneFiles: [String: SyncFileEntry] = [
+            "new-on-phone.md": SyncFileEntry(relativePath: "new-on-phone.md", sizeBytes: 80, modifiedEpoch: 2010),
+            "updated-on-phone.md": SyncFileEntry(relativePath: "updated-on-phone.md", sizeBytes: 140, modifiedEpoch: 2060)
+        ]
+
+        let (actions, skipped) = FolderSyncService.buildPlan(
+            macFiles: macFiles,
+            phoneFiles: phoneFiles,
+            baseline: FolderSyncBaseline(),
+            direction: .phoneToMac,
+            macRoot: macRoot,
+            phoneRoot: phoneRoot
+        )
+
+        XCTAssertEqual(skipped, 1) // mac-only.md preserved
+        XCTAssertEqual(actions.count, 2)
+        if case .download(let rel, _, _, _, _, let overwrites, _) = actions[0] {
+            XCTAssertEqual(rel, "new-on-phone.md")
+            XCTAssertFalse(overwrites)
+        } else {
+            XCTFail("Expected download for new-on-phone.md")
+        }
+        if case .download(let rel, _, _, _, _, let overwrites, let existingMacEpoch) = actions[1] {
+            XCTAssertEqual(rel, "updated-on-phone.md")
+            XCTAssertTrue(overwrites)
+            XCTAssertEqual(existingMacEpoch, 2000)
+        } else {
+            XCTFail("Expected overwrite download for updated-on-phone.md")
+        }
+    }
+
+    func testFolderSyncPlanBidirectionalWithBaselinePreventsLoop() {
+        let macRoot = URL(fileURLWithPath: "/tmp/mac-sync")
+        let phoneRoot = "/sdcard/Sync"
+        // Simulate Android FUSE shifted mtime after previous push: mac=1000, phone=1500, but recorded in baseline!
+        let baseline = FolderSyncBaseline(entries: [
+            "pushed-earlier.md": SyncBaselineEntry(sizeBytes: 500, macModifiedEpoch: 1000, phoneModifiedEpoch: 1500)
+        ])
+        let macFiles: [String: SyncFileEntry] = [
+            "pushed-earlier.md": SyncFileEntry(relativePath: "pushed-earlier.md", sizeBytes: 500, modifiedEpoch: 1000),
+            "mac-add.md": SyncFileEntry(relativePath: "mac-add.md", sizeBytes: 10, modifiedEpoch: 2000)
+        ]
+        let phoneFiles: [String: SyncFileEntry] = [
+            "pushed-earlier.md": SyncFileEntry(relativePath: "pushed-earlier.md", sizeBytes: 500, modifiedEpoch: 1500),
+            "phone-add.md": SyncFileEntry(relativePath: "phone-add.md", sizeBytes: 20, modifiedEpoch: 2000)
+        ]
+
+        let (actions, skipped) = FolderSyncService.buildPlan(
+            macFiles: macFiles,
+            phoneFiles: phoneFiles,
+            baseline: baseline,
+            direction: .bidirectionalNewest,
+            macRoot: macRoot,
+            phoneRoot: phoneRoot
+        )
+
+        XCTAssertEqual(skipped, 1) // pushed-earlier.md skipped thanks to baseline
+        XCTAssertEqual(actions.count, 2)
+        XCTAssertEqual(actions.map(\.relativePath), ["mac-add.md", "phone-add.md"])
+    }
+
+    func testFolderSyncConfigPersistence() {
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-sync-cfg-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let bridge = ConfigBridge(configDir: tmp)
+
+        let pair = FolderSyncPair(
+            name: "Obsidian 笔记",
+            macPath: "/Users/test/Notes",
+            phonePath: "/sdcard/Notes",
+            autoSyncEnabled: true,
+            autoSyncRule: .bidirectionalNewest
+        )
+        bridge.saveFolderSyncPairs([pair])
+        XCTAssertEqual(bridge.loadFolderSyncPairs(), [pair])
+
+        let baseline = FolderSyncBaseline(entries: [
+            "a.md": SyncBaselineEntry(sizeBytes: 42, macModifiedEpoch: 1000, phoneModifiedEpoch: 1005)
+        ])
+        bridge.saveFolderSyncBaselines([pair.id: baseline])
+        XCTAssertEqual(bridge.loadFolderSyncBaselines()[pair.id], baseline)
+
+        let rollbackRecord = FolderSyncRollbackRecord(
+            mac: SyncRollbackSnapshot(
+                target: .mac,
+                createdAt: Date(timeIntervalSince1970: 1700000000),
+                overwrittenFiles: [SyncRollbackFileRecord(relativePath: "a.md", backupRelativePath: "a.md", originalModifiedEpoch: 1000)],
+                addedRelativePaths: ["b.md"]
+            ),
+            phone: nil
+        )
+        bridge.saveFolderSyncRollbacks([pair.id: rollbackRecord])
+        XCTAssertEqual(bridge.loadFolderSyncRollbacks()[pair.id], rollbackRecord)
+    }
+
+    func testMacRollbackRestoresOverwrittenAndDeletesAddedFiles() throws {
+        let fm = FileManager.default
+        let tmpRoot = fm.temporaryDirectory.appendingPathComponent("dexbar-rollback-\(UUID().uuidString)")
+        let macDir = tmpRoot.appendingPathComponent("mac", isDirectory: true)
+        let backupRoot = tmpRoot.appendingPathComponent("backups", isDirectory: true)
+        defer { try? fm.removeItem(at: tmpRoot) }
+
+        try fm.createDirectory(at: macDir, withIntermediateDirectories: true)
+
+        let pair = FolderSyncPair(name: "Test", macPath: macDir.path, phonePath: "/sdcard/Test")
+        let backupDir = FolderSyncService.targetBackupDirectory(pairID: pair.id, target: .mac, backupRootURL: backupRoot)
+        try fm.createDirectory(at: backupDir, withIntermediateDirectories: true)
+
+        // Current state after a Phone -> Mac sync:
+        // - note.md was overwritten with "new content" (original "old content" saved in backup)
+        // - added.md was newly created
+        // - untouched.md was untouched
+        let noteURL = macDir.appendingPathComponent("note.md")
+        let addedURL = macDir.appendingPathComponent("added.md")
+        let untouchedURL = macDir.appendingPathComponent("untouched.md")
+        try "new content".write(to: noteURL, atomically: true, encoding: .utf8)
+        try "added content".write(to: addedURL, atomically: true, encoding: .utf8)
+        try "keep me".write(to: untouchedURL, atomically: true, encoding: .utf8)
+
+        let backupNoteURL = backupDir.appendingPathComponent("note.md")
+        try "old content".write(to: backupNoteURL, atomically: true, encoding: .utf8)
+
+        let snapshot = SyncRollbackSnapshot(
+            target: .mac,
+            overwrittenFiles: [SyncRollbackFileRecord(relativePath: "note.md", backupRelativePath: "note.md", originalModifiedEpoch: 1700000000)],
+            addedRelativePaths: ["added.md"]
+        )
+        let baseline = FolderSyncBaseline(entries: [
+            "note.md": SyncBaselineEntry(sizeBytes: 11, macModifiedEpoch: 1700001000, phoneModifiedEpoch: 1700001000),
+            "added.md": SyncBaselineEntry(sizeBytes: 13, macModifiedEpoch: 1700001000, phoneModifiedEpoch: 1700001000),
+            "untouched.md": SyncBaselineEntry(sizeBytes: 7, macModifiedEpoch: 1700000000, phoneModifiedEpoch: 1700000000)
+        ])
+
+        let service = FolderSyncService(fileService: AdbFileService(tools: DexToolPaths.detect()))
+        let updatedBaseline = try service.rollbackMac(
+            pair: pair,
+            snapshot: snapshot,
+            backupRootURL: backupRoot,
+            baseline: baseline
+        ) { _ in }
+
+        XCTAssertEqual(try String(contentsOf: noteURL, encoding: .utf8), "old content")
+        XCTAssertFalse(fm.fileExists(atPath: addedURL.path))
+        XCTAssertEqual(try String(contentsOf: untouchedURL, encoding: .utf8), "keep me")
+        XCTAssertFalse(fm.fileExists(atPath: backupDir.path))
+        XCTAssertNil(updatedBaseline.entries["note.md"])
+        XCTAssertNil(updatedBaseline.entries["added.md"])
+        XCTAssertNotNil(updatedBaseline.entries["untouched.md"])
     }
 
     func testParsePreferredDeviceConnectionExtractsTransportID() {
@@ -1135,7 +1418,7 @@ final class DexBarTests: XCTestCase {
             var addr = sockaddr_in()
             addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
             addr.sin_family = sa_family_t(AF_INET)
-            addr.sin_port = 0
+            addr.sin_port = 0 // ephemeral port
             addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
 
             let bindRes = withUnsafePointer(to: &addr) { ptr in
@@ -1166,16 +1449,51 @@ final class DexBarTests: XCTestCase {
                         Darwin.send(clientFD, buf.baseAddress, buf.count, 0)
                     }
                 }
+                // When reply == nil, immediately close to simulate dead phone-side dexbar-proxy behind adb forward
             }
             return (serverFD, port, q)
         }
 
+        // Case 1: Healthy SOCKS5 endpoint replies [0x05, 0x00]
         let healthyServer = try startMockServer(reply: [0x05, 0x00])
         defer { Darwin.close(healthyServer.fd) }
         XCTAssertTrue(UsbTetheringService.probeSocks5Tunnel(port: healthyServer.port, timeoutMs: 1000))
 
+        // Case 2: Port accepts TCP connect() but immediately closes (simulates dead phone proxy behind adb forward)
         let deadServer = try startMockServer(reply: nil)
         defer { Darwin.close(deadServer.fd) }
         XCTAssertFalse(UsbTetheringService.probeSocks5Tunnel(port: deadServer.port, timeoutMs: 1000))
+    }
+
+    func testHomeLayoutHeaderIconTogglesDefaultsLegacyAndPersistence() throws {
+        let defaultLayout = HomeLayoutSettings()
+        XCTAssertTrue(defaultLayout.showUsbTetheringButton)
+        XCTAssertTrue(defaultLayout.showFileTransferButton)
+        XCTAssertTrue(defaultLayout.showMirrorButton)
+        XCTAssertTrue(defaultLayout.showDexButton)
+
+        // Legacy JSON missing new top-right icon fields should default to true
+        let legacyDecoded = try JSONDecoder().decode(HomeLayoutSettings.self, from: Data("{\"showPerformanceStrip\":false}".utf8))
+        XCTAssertFalse(legacyDecoded.showPerformanceStrip)
+        XCTAssertTrue(legacyDecoded.showUsbTetheringButton)
+        XCTAssertTrue(legacyDecoded.showFileTransferButton)
+        XCTAssertTrue(legacyDecoded.showMirrorButton)
+        XCTAssertTrue(legacyDecoded.showDexButton)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-header-icons-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let bridge = ConfigBridge(configDir: tmp)
+        var settings = AppSettings()
+        settings.homeLayout.showUsbTetheringButton = false
+        settings.homeLayout.showFileTransferButton = false
+        settings.homeLayout.showMirrorButton = true
+        settings.homeLayout.showDexButton = false
+        bridge.saveSettings(settings, pinnedPackages: [], customNames: [:])
+
+        let reloaded = bridge.loadSettings().homeLayout
+        XCTAssertFalse(reloaded.showUsbTetheringButton)
+        XCTAssertFalse(reloaded.showFileTransferButton)
+        XCTAssertTrue(reloaded.showMirrorButton)
+        XCTAssertFalse(reloaded.showDexButton)
     }
 }

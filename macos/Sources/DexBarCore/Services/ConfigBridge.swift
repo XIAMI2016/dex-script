@@ -6,6 +6,9 @@ public final class ConfigBridge {
     public var guiFile: URL { configDir.appendingPathComponent("gui.json") }
     public var customShortcutsFile: URL { configDir.appendingPathComponent("file-shortcuts.json") }
     public var trafficStatsFile: URL { configDir.appendingPathComponent("traffic-stats.json") }
+    public var syncPairsFile: URL { configDir.appendingPathComponent("sync-pairs.json") }
+    public var syncStateFile: URL { configDir.appendingPathComponent("sync-state.json") }
+    public var syncRollbackFile: URL { configDir.appendingPathComponent("sync-rollback.json") }
 
     public static let builtInChineseNames: [String: String] = [
         "com.tencent.mm": "微信",
@@ -58,7 +61,9 @@ public final class ConfigBridge {
         "com.openai.chatgpt": "ChatGPT",
         "com.github.android": "GitHub",
         "com.teslamotors.tesla": "Tesla",
-        "com.okinc.okex.gp": "OKX"
+        "com.okinc.okex.gp": "OKX",
+        "com.samsung.android.messaging": "信息",
+        "com.google.android.apps.messaging": "信息"
     ]
 
     public init(configDir: URL) {
@@ -193,6 +198,74 @@ public final class ConfigBridge {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         if let data = try? encoder.encode(records) {
             try? data.write(to: trafficStatsFile, options: .atomic)
+        }
+    }
+
+    public func loadFolderSyncPairs() -> [FolderSyncPair] {
+        guard let data = try? Data(contentsOf: syncPairsFile),
+              let pairs = try? JSONDecoder().decode([FolderSyncPair].self, from: data) else {
+            return []
+        }
+        return pairs
+    }
+
+    public func saveFolderSyncPairs(_ pairs: [FolderSyncPair]) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(pairs) {
+            try? data.write(to: syncPairsFile, options: .atomic)
+        }
+    }
+
+    public func loadFolderSyncBaselines() -> [UUID: FolderSyncBaseline] {
+        guard let data = try? Data(contentsOf: syncStateFile),
+              let raw = try? JSONDecoder().decode([String: FolderSyncBaseline].self, from: data) else {
+            return [:]
+        }
+        var result: [UUID: FolderSyncBaseline] = [:]
+        for (key, value) in raw {
+            if let id = UUID(uuidString: key) {
+                result[id] = value
+            }
+        }
+        return result
+    }
+
+    public func saveFolderSyncBaselines(_ baselines: [UUID: FolderSyncBaseline]) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let encodedDict = Dictionary(uniqueKeysWithValues: baselines.map { ($0.key.uuidString, $0.value) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(encodedDict) {
+            try? data.write(to: syncStateFile, options: .atomic)
+        }
+    }
+
+    public func loadFolderSyncRollbacks() -> [UUID: FolderSyncRollbackRecord] {
+        guard let data = try? Data(contentsOf: syncRollbackFile),
+              let raw = try? JSONDecoder().decode([String: FolderSyncRollbackRecord].self, from: data) else {
+            return [:]
+        }
+        var result: [UUID: FolderSyncRollbackRecord] = [:]
+        for (key, value) in raw {
+            if let id = UUID(uuidString: key) {
+                result[id] = value
+            }
+        }
+        return result
+    }
+
+    public func saveFolderSyncRollbacks(_ rollbacks: [UUID: FolderSyncRollbackRecord]) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        let encodedDict = Dictionary(uniqueKeysWithValues: rollbacks.map { ($0.key.uuidString, $0.value) })
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(encodedDict) {
+            try? data.write(to: syncRollbackFile, options: .atomic)
         }
     }
 }

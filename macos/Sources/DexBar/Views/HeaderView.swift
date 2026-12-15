@@ -48,33 +48,39 @@ struct HeaderView: View {
 
             HStack(spacing: 5) {
                 if let device = store.device {
-                    if device.transport == .usb {
+                    if device.transport == .usb && store.settings.homeLayout.showUsbTetheringButton {
                         usbTetheringButton
                     }
 
-                    HeaderIconButton(
-                        systemName: "folder",
-                        helpText: "文件传输（手机 ↔ Mac）",
-                        tint: .primary
-                    ) {
-                        openWindow(id: "file-transfer")
-                        NSApp.activate(ignoringOtherApps: true)
+                    if store.settings.homeLayout.showFileTransferButton {
+                        HeaderIconButton(
+                            systemName: "folder",
+                            helpText: "文件传输（手机 ↔ Mac）",
+                            tint: .primary
+                        ) {
+                            openWindow(id: "file-transfer")
+                            NSApp.activate(ignoringOtherApps: true)
+                        }
                     }
 
-                    HeaderIconButton(
-                        systemName: "macbook.and.iphone",
-                        helpText: "镜像手机屏幕（Mirror）",
-                        tint: .primary
-                    ) {
-                        store.launchMirror()
+                    if store.settings.homeLayout.showMirrorButton {
+                        HeaderIconButton(
+                            systemName: "macbook.and.iphone",
+                            helpText: "镜像手机屏幕（Mirror）",
+                            tint: .primary
+                        ) {
+                            store.launchMirror()
+                        }
                     }
 
-                    HeaderIconButton(
-                        systemName: "display",
-                        helpText: "打开完整 Galaxy DeX 桌面",
-                        tint: .primary
-                    ) {
-                        store.launchFullDeX()
+                    if store.settings.homeLayout.showDexButton {
+                        HeaderIconButton(
+                            systemName: "display",
+                            helpText: "打开完整 Galaxy DeX 桌面",
+                            tint: .primary
+                        ) {
+                            store.launchFullDeX()
+                        }
                     }
                 } else {
                     HeaderIconButton(

@@ -19,6 +19,10 @@ public struct DexToolPaths: Sendable {
     public let wrapperCacheDir: URL
     public let thumbnailCacheDir: URL
 
+    public var syncBackupDir: URL {
+        thumbnailCacheDir.deletingLastPathComponent().appendingPathComponent("sync-backups")
+    }
+
     public static func detect() -> DexToolPaths {
         let env = ProcessInfo.processInfo.environment
         let home = FileManager.default.homeDirectoryForCurrentUser

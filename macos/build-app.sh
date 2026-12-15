@@ -85,6 +85,10 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<'EOF'
 </plist>
 EOF
 
+if command -v codesign >/dev/null 2>&1; then
+  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+fi
+
 echo "✓ Built $APP_BUNDLE"
 
 if [ "$INSTALL" = 1 ]; then

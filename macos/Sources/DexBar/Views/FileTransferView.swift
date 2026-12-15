@@ -17,6 +17,9 @@ struct FileTransferView: View {
     @State private var renameText = ""
     @State private var itemsToDelete: [PhoneFileItem] = []
     @State private var isShowingDeleteConfirm = false
+    @State private var isShowingSyncPairSheet = false
+    @State private var editingSyncPair: FolderSyncPair?
+    @State private var syncPairToDelete: FolderSyncPair?
 
     private let dateFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -33,26 +36,30 @@ struct FileTransferView: View {
             if let device = store.device {
                 HSplitView {
                     sidebar(device: device)
-                        .frame(minWidth: 175, idealWidth: 190, maxWidth: 220)
+                        .frame(minWidth: 185, idealWidth: 205, maxWidth: 240)
 
-                    VStack(spacing: 0) {
-                        toolbar
-                        Divider()
-                        statusBanner
-                        multiSelectionBar
-                        if !fileStore.tasks.isEmpty && fileStore.isTransferPanelExpanded {
-                            VSplitView {
-                                fileListArea
-                                    .frame(minHeight: 180)
-                                transferQueuePanel
-                                    .frame(minHeight: 100, idealHeight: 170, maxHeight: 420)
-                            }
+                    Group {
+                        if let selectedPair = fileStore.selectedSyncPair {
+                            FolderSyncDetailView(
+                                pair: selectedPair,
+                                fileStore: fileStore,
+                                onEdit: { openEditSyncPairSheet(selectedPair) },
+                                onRequestDelete: { syncPairToDelete = selectedPair }
+                            )
                         } else {
-                            fileListArea
-                            if !fileStore.tasks.isEmpty {
+                            VStack(spacing: 0) {
+                                toolbar
                                 Divider()
-                                transferQueuePanel
+                                statusBanner
+                                multiSelectionBar
+                                fileListArea
+                                if !fileStore.tasks.isEmpty {
+                                    transferQueuePanel
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                }
                             }
+                            .background(Color(nsColor: .textBackgroundColor))
                         }
                     }
                     .frame(minWidth: 620)
@@ -75,8 +82,37 @@ struct FileTransferView: View {
         .sheet(isPresented: $isShowingAddShortcutSheet) {
             addShortcutSheet
         }
+        .sheet(isPresented: $isShowingSyncPairSheet) {
+            FolderSyncEditorSheet(
+                fileStore: fileStore,
+                editingPair: editingSyncPair,
+                initialPhonePath: fileStore.currentPath,
+                onDismiss: { isShowingSyncPairSheet = false }
+            )
+        }
         .sheet(item: $itemToRename) { item in
             renameSheet(for: item)
+        }
+        .alert(
+            "确认删除同步项",
+            isPresented: Binding(
+                get: { syncPairToDelete != nil },
+                set: { if !$0 { syncPairToDelete = nil } }
+            )
+        ) {
+            Button("取消", role: .cancel) {
+                syncPairToDelete = nil
+            }
+            Button("删除", role: .destructive) {
+                if let target = syncPairToDelete {
+                    syncPairToDelete = nil
+                    fileStore.deleteSyncPair(id: target.id)
+                }
+            }
+        } message: {
+            if let target = syncPairToDelete {
+                Text("确定要删除同步项「\(target.name)」吗？仅会移除此同步配置及回档缓存，不会删除 Mac 或手机上的任何文件。")
+            }
         }
         .alert("确认删除", isPresented: $isShowingDeleteConfirm) {
             Button("取消", role: .cancel) {
@@ -122,37 +158,55 @@ struct FileTransferView: View {
 
     private func sidebar(device: PhoneDevice) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            // Device header
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 6) {
-                    Image(systemName: "iphone")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.secondary)
-                    Text(device.modelName)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-                }
+            // Device header card
+            HStack(spacing: 10) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(.secondary)
 
-                HStack(spacing: 6) {
-                    Text(device.transport.rawValue)
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(device.transport == .usb ? Color(red: 0.12, green: 0.52, blue: 0.22) : .blue)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .fill(device.transport == .usb ? Color.green.opacity(0.16) : Color.blue.opacity(0.16))
-                        )
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(device.modelName)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .lineLimit(1)
+                        Spacer(minLength: 2)
+                        Text(device.transport.rawValue)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(device.transport == .usb ? Color(red: 0.12, green: 0.52, blue: 0.22) : .blue)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .fill(device.transport == .usb ? Color.green.opacity(0.16) : Color.blue.opacity(0.16))
+                            )
+                    }
 
                     if let battery = device.batteryLevel {
-                        Text("\(battery)%")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                        HStack(spacing: 4) {
+                            Image(systemName: battery >= 20 ? "battery.75" : "battery.25")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                            Text("\(battery)%")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
                     }
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 12)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .background(
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.75))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.07), lineWidth: 0.75)
+                    )
+            )
+            .padding(.horizontal, 10)
+            .padding(.top, 10)
+            .padding(.bottom, 8)
 
             Divider()
 
@@ -181,7 +235,8 @@ struct FileTransferView: View {
                     .padding(.bottom, 4)
 
                     ForEach(fileStore.shortcuts) { folder in
-                        let isSelected = AdbFileService.normalizeRemotePath(fileStore.currentPath) == folder.path
+                        let isSelected = fileStore.selectedSyncPairID == nil
+                            && AdbFileService.normalizeRemotePath(fileStore.currentPath) == folder.path
                         SidebarFolderRow(
                             folder: folder,
                             isSelected: isSelected,
@@ -197,6 +252,88 @@ struct FileTransferView: View {
                                 Button("移出侧边栏", role: .destructive) {
                                     fileStore.removeCustomShortcut(path: folder.path)
                                 }
+                            }
+                        }
+                    }
+
+                    Divider()
+                        .padding(.vertical, 8)
+                        .padding(.horizontal, 6)
+
+                    // Folder Sync section
+                    HStack {
+                        Text("双端同步")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        Button {
+                            openAddSyncPairSheet()
+                        } label: {
+                            Image(systemName: "plus")
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 18, height: 18)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("添加双端同步目录")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 4)
+
+                    if fileStore.syncPairs.isEmpty {
+                        Button {
+                            openAddSyncPairSheet()
+                        } label: {
+                            Text("点击 + 添加同步目录")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        ForEach(fileStore.syncPairs) { pair in
+                            SidebarSyncPairRow(
+                                pair: pair,
+                                isSelected: fileStore.selectedSyncPairID == pair.id,
+                                isSyncing: fileStore.activeSyncPairID == pair.id,
+                                onSelect: {
+                                    fileStore.selectSyncPair(id: pair.id)
+                                }
+                            )
+                            .contextMenu {
+                                Button("从 Mac 更新到手机") {
+                                    fileStore.selectSyncPair(id: pair.id)
+                                    fileStore.triggerManualSync(pairID: pair.id, direction: .macToPhone)
+                                }
+                                .disabled(fileStore.isAnySyncRunning)
+
+                                Button("从手机更新到 Mac") {
+                                    fileStore.selectSyncPair(id: pair.id)
+                                    fileStore.triggerManualSync(pairID: pair.id, direction: .phoneToMac)
+                                }
+                                .disabled(fileStore.isAnySyncRunning)
+
+                                Divider()
+
+                                Button(pair.autoSyncEnabled ? "关闭自动同步" : "开启自动同步") {
+                                    fileStore.setAutoSync(pairID: pair.id, enabled: !pair.autoSyncEnabled)
+                                }
+
+                                Button("编辑…") {
+                                    openEditSyncPairSheet(pair)
+                                }
+                                .disabled(fileStore.activeSyncPairID == pair.id)
+
+                                Divider()
+
+                                Button("删除同步项…", role: .destructive) {
+                                    syncPairToDelete = pair
+                                }
+                                .disabled(fileStore.activeSyncPairID == pair.id)
                             }
                         }
                     }
@@ -236,44 +373,48 @@ struct FileTransferView: View {
     // MARK: - Toolbar
 
     private var toolbar: some View {
-        HStack(spacing: 8) {
-            // Back / Forward / Up
-            HStack(spacing: 2) {
+        HStack(spacing: 10) {
+            // Compact Back / Forward pill
+            HStack(spacing: 0) {
                 Button {
                     fileStore.goBack()
                 } label: {
                     Image(systemName: "chevron.left")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 24, height: 24)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .foregroundStyle(fileStore.canGoBack ? Color.primary : Color.secondary.opacity(0.35))
                 .disabled(!fileStore.canGoBack)
                 .help("后退")
+
+                Divider()
+                    .frame(height: 14)
 
                 Button {
                     fileStore.goForward()
                 } label: {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .frame(width: 24, height: 24)
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .frame(width: 26, height: 24)
+                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
+                .foregroundStyle(fileStore.canGoForward ? Color.primary : Color.secondary.opacity(0.35))
                 .disabled(!fileStore.canGoForward)
                 .help("前进")
-
-                Button {
-                    fileStore.goUp()
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                }
-                .buttonStyle(.borderless)
-                .disabled(!fileStore.canGoUp)
-                .help("返回上一级目录")
             }
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(Color.primary.opacity(0.04))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
+                    )
+            )
 
-            // Breadcrumbs + Copy Path
+            // Breadcrumb pill + copy path
             HStack(spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 3) {
@@ -281,7 +422,7 @@ struct FileTransferView: View {
                         ForEach(Array(crumbs.enumerated()), id: \.offset) { index, crumb in
                             if index > 0 {
                                 Image(systemName: "chevron.right")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 9, weight: .semibold))
                                     .foregroundStyle(.tertiary)
                             }
                             Button {
@@ -290,31 +431,34 @@ struct FileTransferView: View {
                                 Text(crumb.title)
                                     .font(.system(size: 12, weight: index == crumbs.count - 1 ? .semibold : .regular))
                                     .foregroundStyle(index == crumbs.count - 1 ? .primary : .secondary)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 3)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                            .fill(Color.primary.opacity(index == crumbs.count - 1 ? 0.06 : 0.0))
-                                    )
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 2)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                         }
                     }
+                    .padding(.horizontal, 6)
                 }
 
                 Button {
                     fileStore.copyCurrentPathToPasteboard()
                 } label: {
                     Image(systemName: "doc.on.doc")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.secondary)
                         .frame(width: 22, height: 22)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.plain)
                 .help("复制当前完整路径：\(fileStore.currentPath)")
             }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(0.045))
+            )
             .frame(maxWidth: .infinity, alignment: .leading)
 
             // Search box
@@ -322,7 +466,7 @@ struct FileTransferView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                TextField("过滤当前目录", text: $fileStore.searchQuery)
+                TextField("搜索文件", text: $fileStore.searchQuery)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5))
                 if !fileStore.searchQuery.isEmpty {
@@ -336,64 +480,104 @@ struct FileTransferView: View {
                     .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .frame(width: 142)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .frame(width: 148)
             .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(Color.primary.opacity(0.055))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.primary.opacity(0.04))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 6, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Color.primary.opacity(0.09), lineWidth: 0.75)
                     )
             )
 
-            // Action buttons
-            Button {
-                fileStore.toggleCurrentPathShortcut()
-            } label: {
-                Image(systemName: fileStore.isCurrentPathInSidebar ? "star.fill" : "star")
-                    .font(.system(size: 12))
-                    .foregroundStyle(fileStore.isCurrentPathInSidebar ? Color.orange : Color.secondary)
-            }
-            .controlSize(.small)
-            .disabled(fileStore.isBuiltInShortcut(path: fileStore.currentPath))
-            .help(
-                fileStore.isBuiltInShortcut(path: fileStore.currentPath)
-                    ? "当前目录为默认侧边目录"
-                    : (fileStore.isCustomShortcut(path: fileStore.currentPath) ? "从侧边栏移除当前目录" : "将当前目录添加到侧边栏")
-            )
-
+            // Primary blue Upload button
             Button {
                 pickFilesToUpload()
             } label: {
-                Label("上传", systemImage: "arrow.up.doc")
-                    .font(.system(size: 12))
+                Text("上传")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(Color.accentColor)
+                    )
             }
-            .controlSize(.small)
+            .buttonStyle(.plain)
             .help("选择 Mac 文件或文件夹上传到当前目录")
 
-            Button {
-                newFolderName = ""
-                isShowingNewFolderSheet = true
-            } label: {
-                Image(systemName: "folder.badge.plus")
-                    .font(.system(size: 12.5))
-            }
-            .controlSize(.small)
-            .help("新建文件夹")
+            // Compact icon actions
+            HStack(spacing: 4) {
+                Button {
+                    fileStore.toggleCurrentPathShortcut()
+                } label: {
+                    Image(systemName: fileStore.isCurrentPathInSidebar ? "star.fill" : "star")
+                        .font(.system(size: 12))
+                        .foregroundStyle(fileStore.isCurrentPathInSidebar ? Color.orange : Color.secondary)
+                        .frame(width: 26, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .disabled(fileStore.isBuiltInShortcut(path: fileStore.currentPath))
+                .opacity(fileStore.isBuiltInShortcut(path: fileStore.currentPath) ? 0.45 : 1)
+                .help(
+                    fileStore.isBuiltInShortcut(path: fileStore.currentPath)
+                        ? "当前目录为默认侧边目录"
+                        : (fileStore.isCustomShortcut(path: fileStore.currentPath) ? "从侧边栏移除当前目录" : "将当前目录收藏到侧边栏")
+                )
 
-            Button {
-                Task { await fileStore.refreshCurrentDirectory() }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 12))
+                Button {
+                    newFolderName = ""
+                    isShowingNewFolderSheet = true
+                } label: {
+                    Image(systemName: "folder.badge.plus")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .frame(width: 26, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("新建文件夹")
+
+                Button {
+                    Task { await fileStore.refreshCurrentDirectory() }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(.primary.opacity(0.8))
+                        .frame(width: 26, height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.75)
+                                )
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("刷新当前目录")
             }
-            .controlSize(.small)
-            .help("刷新当前目录")
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
     }
 
     // MARK: - Banner & Multi-Selection Bar
@@ -538,14 +722,14 @@ struct FileTransferView: View {
                         }
                         .frame(width: 118, alignment: .trailing)
 
-                        Text("操作")
-                            .frame(width: 114, alignment: .trailing)
+                        Spacer()
+                            .frame(width: 84)
                     }
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(.secondary)
                     .padding(.horizontal, 20)
-                    .padding(.vertical, 5)
-                    .background(Color.primary.opacity(0.025))
+                    .padding(.vertical, 6)
+                    .background(Color.primary.opacity(0.02))
 
                     Divider()
 
@@ -555,8 +739,12 @@ struct FileTransferView: View {
                                 item: item,
                                 thumbnail: fileStore.thumbnails[item.path],
                                 formattedDate: item.modifiedDate.map { dateFormatter.string(from: $0) } ?? "--",
+                                isSelected: fileStore.selectedIDs.contains(item.id),
                                 onDownloadWithPicker: {
                                     pickDestinationAndDownload(items: [item])
+                                },
+                                onQuickOpen: item.isDirectory ? nil : {
+                                    fileStore.openWithMacApp(item: item)
                                 },
                                 onDelete: {
                                     itemsToDelete = [item]
@@ -687,40 +875,64 @@ struct FileTransferView: View {
         }
     }
 
-    // MARK: - Transfer Queue Panel
+    // MARK: - Transfer Queue Panel (Floating Capsule Card)
 
     private var transferQueuePanel: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 8) {
+        let runningTask = fileStore.tasks.first {
+            if case .running = $0.status { return true }
+            return false
+        }
+
+        return VStack(spacing: 0) {
+            HStack(spacing: 10) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.16)) {
                         fileStore.isTransferPanelExpanded.toggle()
                     }
                 } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: fileStore.isTransferPanelExpanded ? "chevron.down" : "chevron.right")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.secondary)
-                        Text("传输队列")
-                            .font(.system(size: 11.5, weight: .semibold))
+                    HStack(spacing: 7) {
+                        Image(systemName: fileStore.activeTaskCount > 0 ? "arrow.up.arrow.down.circle.fill" : "checkmark.circle.fill")
+                            .font(.system(size: 13))
+                            .foregroundStyle(fileStore.activeTaskCount > 0 ? Color.accentColor : Color.green)
+
                         if fileStore.activeTaskCount > 0 {
-                            Text("\(fileStore.activeTaskCount) 进行中")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .foregroundStyle(Color.accentColor)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 1)
-                                .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            Text("传输队列 · \(fileStore.activeTaskCount) 个进行中")
+                                .font(.system(size: 12, weight: .medium))
                         } else {
-                            Text("\(fileStore.tasks.count) 项")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
+                            Text("传输队列 · 共 \(fileStore.tasks.count) 项")
+                                .font(.system(size: 12, weight: .medium))
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                Spacer()
+                Spacer(minLength: 8)
+
+                if !fileStore.isTransferPanelExpanded, let runningTask {
+                    HStack(spacing: 8) {
+                        Text(runningTask.fileName)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .frame(maxWidth: 160, alignment: .trailing)
+
+                        if case .running(let progress, _) = runningTask.status, let progress {
+                            ProgressView(value: progress)
+                                .progressViewStyle(.linear)
+                                .frame(width: 84)
+                            Text("\(Int((progress * 100).rounded()))%")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .frame(width: 32, alignment: .trailing)
+                        } else {
+                            ProgressView()
+                                .controlSize(.mini)
+                        }
+                    }
+                }
 
                 if fileStore.tasks.contains(where: { $0.status.isTerminal }) {
                     Button("清空已完成") {
@@ -729,10 +941,23 @@ struct FileTransferView: View {
                     .font(.system(size: 11))
                     .buttonStyle(.borderless)
                 }
+
+                Button {
+                    withAnimation(.easeInOut(duration: 0.16)) {
+                        fileStore.isTransferPanelExpanded.toggle()
+                    }
+                } label: {
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 20, height: 20)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(fileStore.isTransferPanelExpanded ? "收起传输队列" : "展开传输队列")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color.primary.opacity(0.03))
+            .padding(.vertical, 8)
 
             if fileStore.isTransferPanelExpanded {
                 Divider()
@@ -749,9 +974,18 @@ struct FileTransferView: View {
                         }
                     }
                 }
-                .frame(maxHeight: .infinity)
+                .frame(maxHeight: 176)
             }
         }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+                )
+                .shadow(color: Color.black.opacity(0.05), radius: 6, y: 2)
+        )
     }
 
     // MARK: - Sheets
@@ -884,6 +1118,16 @@ struct FileTransferView: View {
         guard !path.isEmpty else { return }
         isShowingAddShortcutSheet = false
         fileStore.addCustomShortcut(title: customShortcutTitle, path: path)
+    }
+
+    private func openAddSyncPairSheet() {
+        editingSyncPair = nil
+        isShowingSyncPairSheet = true
+    }
+
+    private func openEditSyncPairSheet(_ pair: FolderSyncPair) {
+        editingSyncPair = pair
+        isShowingSyncPairSheet = true
     }
 
     private func submitNewFolder() {
@@ -1053,15 +1297,73 @@ private struct SidebarFolderRow: View {
     }
 }
 
+private struct SidebarSyncPairRow: View {
+    let pair: FolderSyncPair
+    let isSelected: Bool
+    let isSyncing: Bool
+    let onSelect: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: onSelect) {
+            HStack(spacing: 7) {
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(isSelected ? Color.accentColor : (pair.autoSyncEnabled ? Color(red: 0.14, green: 0.56, blue: 0.30) : .secondary))
+                    .frame(width: 18)
+
+                Text(pair.name)
+                    .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? Color.primary : Color.primary.opacity(0.88))
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if isSyncing {
+                    ProgressView()
+                        .controlSize(.mini)
+                        .scaleEffect(0.75)
+                } else if pair.autoSyncEnabled {
+                    Text("自动")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.12, green: 0.52, blue: 0.22))
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
+                        .background(Color.green.opacity(0.14), in: Capsule())
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(
+                    isSelected
+                        ? Color.accentColor.opacity(0.16)
+                        : (isHovered ? Color.primary.opacity(0.06) : Color.clear)
+                )
+        )
+        .onHover { isHovered = $0 }
+        .help("Mac: \(pair.macPath)\n手机: \(pair.phonePath)")
+    }
+}
+
 // MARK: - File Row
 
 private struct FileRowView: View {
     let item: PhoneFileItem
     let thumbnail: NSImage?
     let formattedDate: String
+    let isSelected: Bool
     let onDownloadWithPicker: () -> Void
+    let onQuickOpen: (() -> Void)?
     let onDelete: () -> Void
 
+    @State private var isRowHovered = false
     @State private var isDeleteHovered = false
 
     var body: some View {
@@ -1087,31 +1389,48 @@ private struct FileRowView: View {
                 .monospacedDigit()
                 .frame(width: 118, alignment: .trailing)
 
-            HStack(spacing: 6) {
-                Button(action: onDownloadWithPicker) {
-                    Label("传到 Mac", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 11))
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .help("传到 Mac 并选择保存位置")
+            HStack(spacing: 4) {
+                if isRowHovered || isSelected {
+                    Button(action: onDownloadWithPicker) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("传到 Mac（选择保存位置）")
 
-                Button(action: onDelete) {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12))
-                        .foregroundStyle(isDeleteHovered ? Color.red : Color.secondary)
-                        .frame(width: 20, height: 20)
-                        .contentShape(Rectangle())
+                    if let onQuickOpen {
+                        Button(action: onQuickOpen) {
+                            Image(systemName: "eye")
+                                .font(.system(size: 13))
+                                .foregroundStyle(.secondary)
+                                .frame(width: 24, height: 24)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("用 Mac 默认应用打开")
+                    }
+
+                    Button(action: onDelete) {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(isDeleteHovered ? Color.red : Color.secondary)
+                            .frame(width: 24, height: 24)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .onHover { isDeleteHovered = $0 }
+                    .help("删除")
                 }
-                .buttonStyle(.borderless)
-                .onHover { isDeleteHovered = $0 }
-                .help("删除")
             }
-            .frame(width: 114, alignment: .trailing)
+            .frame(width: 84, alignment: .trailing)
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 3)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+        .onHover { isRowHovered = $0 }
     }
 
     @ViewBuilder
@@ -1292,7 +1611,7 @@ private struct SortableColumnHeader: View {
     }
 }
 
-private struct PhoneFolderPickerView: View {
+struct PhoneFolderPickerView: View {
     let fileStore: FileTransferStore
     @Binding var selectedPath: String
     @Binding var selectedTitle: String
@@ -1300,6 +1619,10 @@ private struct PhoneFolderPickerView: View {
     @State private var browsePath: String = "/sdcard"
     @State private var folders: [PhoneFileItem] = []
     @State private var isLoading = false
+    @State private var isShowingNewFolderBar = false
+    @State private var newFolderName = ""
+    @State private var isCreatingFolder = false
+    @State private var createError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1322,6 +1645,32 @@ private struct PhoneFolderPickerView: View {
 
                 Spacer()
 
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        isShowingNewFolderBar.toggle()
+                        if !isShowingNewFolderBar {
+                            newFolderName = ""
+                            createError = nil
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9.5, weight: .bold))
+                        Text("新建")
+                            .font(.system(size: 10.5, weight: .medium))
+                    }
+                    .foregroundStyle(Color.accentColor)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5, style: .continuous)
+                            .fill(Color.accentColor.opacity(isShowingNewFolderBar ? 0.20 : 0.11))
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("在当前目录下新建文件夹")
+
                 Button("使用当前目录") {
                     let norm = AdbFileService.normalizeRemotePath(browsePath)
                     selectedPath = norm
@@ -1334,6 +1683,49 @@ private struct PhoneFolderPickerView: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
             .background(Color.primary.opacity(0.04))
+
+            if isShowingNewFolderBar {
+                Divider()
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        TextField("输入新文件夹名称", text: $newFolderName)
+                            .textFieldStyle(.roundedBorder)
+                            .controlSize(.mini)
+                            .disabled(isCreatingFolder)
+                            .onSubmit {
+                                createFolder()
+                            }
+
+                        Button("创建") {
+                            createFolder()
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderedProminent)
+                        .disabled(isCreatingFolder || newFolderName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+                        Button("取消") {
+                            withAnimation(.easeInOut(duration: 0.14)) {
+                                isShowingNewFolderBar = false
+                                newFolderName = ""
+                                createError = nil
+                            }
+                        }
+                        .controlSize(.mini)
+                        .buttonStyle(.borderless)
+                        .disabled(isCreatingFolder)
+                    }
+
+                    if let createError {
+                        Text(createError)
+                            .font(.system(size: 10))
+                            .foregroundStyle(.red)
+                            .lineLimit(2)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.05))
+            }
 
             Divider()
 
@@ -1377,6 +1769,27 @@ private struct PhoneFolderPickerView: View {
         )
         .onAppear {
             load(path: selectedPath.isEmpty ? "/sdcard" : selectedPath)
+        }
+    }
+
+    private func createFolder() {
+        let trimmed = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !isCreatingFolder else { return }
+        isCreatingFolder = true
+        createError = nil
+        let parent = browsePath
+        Task {
+            defer { isCreatingFolder = false }
+            do {
+                let createdPath = try await fileStore.createRemoteFolder(parentPath: parent, name: trimmed)
+                newFolderName = ""
+                isShowingNewFolderBar = false
+                selectedPath = createdPath
+                selectedTitle = trimmed
+                load(path: createdPath)
+            } catch {
+                createError = error.localizedDescription
+            }
         }
     }
 

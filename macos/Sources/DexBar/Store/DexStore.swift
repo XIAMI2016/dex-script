@@ -29,6 +29,7 @@ public final class DexStore {
     public var isSystemAwake: Bool = true
     public var isRefreshingMetrics: Bool = false
     public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
+    public var notificationAuthStatus: MacNotificationAuthStatus = .unknown
 
     public let maxPinnedCount = GuiState.maxPinnedCount
     public let fileTransferStore: FileTransferStore
@@ -42,6 +43,8 @@ public final class DexStore {
     private let adbService: AdbService
     private let displayPowerService: ScrcpyDisplayPowerService
     private let clipboardSyncService: ClipboardSyncService
+    private let smsMonitorService: SmsMonitorService
+    private let notificationService: MacNotificationService
     private let usbTetheringService: UsbTetheringService
     private let launcher: ScrcpyLauncher
     private let iconExtractor: ApkIconExtractor
@@ -80,6 +83,8 @@ public final class DexStore {
         let powerService = ScrcpyDisplayPowerService(tools: tools)
         self.displayPowerService = powerService
         self.clipboardSyncService = ClipboardSyncService(controlService: powerService)
+        self.smsMonitorService = SmsMonitorService(tools: tools)
+        self.notificationService = MacNotificationService()
         self.usbTetheringService = UsbTetheringService(tools: tools)
         self.launcher = ScrcpyLauncher(tools: tools)
         self.iconExtractor = ApkIconExtractor(tools: tools)
@@ -92,6 +97,7 @@ public final class DexStore {
         self.trafficRecords = configBridge.loadTrafficRecords()
 
         refreshCacheStats()
+        configureSmsNotifications()
         observeSystemWake()
         observeWindowFocusForInputSource()
         startPolling()
@@ -107,6 +113,7 @@ public final class DexStore {
             Task { @MainActor [weak self] in
                 await self?.pollConnectionLightweight()
                 self?.syncClipboardState()
+                self?.syncSmsMonitorState()
             }
         }
         sleepObserver = nc.addObserver(
@@ -153,6 +160,7 @@ public final class DexStore {
             }
         }
         await stopUsbTethering(silent: true)
+        await smsMonitorService.updateState(serial: nil, enabled: false) { _ in }
         await displayPowerService.disconnect()
     }
 
@@ -248,6 +256,103 @@ public final class DexStore {
         )
     }
 
+    private func configureSmsNotifications() {
+        notificationService.configureIfSupported()
+        notificationService.onOpenSmsApp = { [weak self] packageName in
+            self?.openSmsApp(packageName: packageName)
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if self.settings.smsNotificationEnabled {
+                _ = await self.notificationService.requestAuthorizationIfNeeded()
+            } else {
+                _ = await self.notificationService.refreshAuthorizationStatus()
+            }
+            self.notificationAuthStatus = self.notificationService.authorizationStatus
+        }
+    }
+
+    private func syncSmsMonitorState() {
+        let serial = device?.serial
+        let enabled = settings.smsNotificationEnabled && !isShuttingDown
+        let monitor = smsMonitorService
+        Task { [weak self] in
+            await monitor.updateState(serial: serial, enabled: enabled) { [weak self] messages in
+                Task { @MainActor [weak self] in
+                    guard let self, self.settings.smsNotificationEnabled, !self.isShuttingDown else { return }
+                    for msg in messages {
+                        _ = await self.notificationService.deliverSmsNotification(msg)
+                    }
+                    self.notificationAuthStatus = self.notificationService.authorizationStatus
+                }
+            }
+        }
+    }
+
+    public func refreshNotificationAuthStatus() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.notificationAuthStatus = await self.notificationService.refreshAuthorizationStatus()
+        }
+    }
+
+    public func openSystemNotificationSettings() {
+        notificationService.openSystemNotificationSettings()
+    }
+
+    public func sendTestSmsNotification() {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let pkg: String
+            if let serial = self.device?.serial {
+                pkg = await self.smsMonitorService.resolveDefaultSmsPackage(serial: serial)
+            } else {
+                pkg = SmsNotificationParser.defaultFallbackSmsPackage
+            }
+            let sent = await self.notificationService.deliverTestSmsNotification(packageName: pkg)
+            self.notificationAuthStatus = self.notificationService.authorizationStatus
+            if sent {
+                self.showTransientStatus("已发送测试短信提醒，点击通知可打开短信应用")
+            } else if self.notificationAuthStatus == .denied {
+                self.showTransientStatus("未开启通知权限，请在系统设置中允许 DexBar 通知")
+            } else {
+                self.showTransientStatus("请通过 DexBar.app 运行以使用系统通知")
+            }
+        }
+    }
+
+    public func openSmsApp(packageName: String? = nil) {
+        guard let dev = device else {
+            showTransientStatus("未检测到已连接的手机")
+            return
+        }
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let resolvedPkg: String
+            if let packageName, !packageName.isEmpty {
+                resolvedPkg = packageName
+            } else {
+                resolvedPkg = await self.smsMonitorService.resolveDefaultSmsPackage(serial: dev.serial)
+            }
+
+            let targetApp: PhoneApp
+            if let existing = self.apps.first(where: { $0.packageName == resolvedPkg }) {
+                targetApp = existing
+            } else if let knownInstalled = self.apps.first(where: { SmsNotificationParser.knownSmsPackages.contains($0.packageName) }) {
+                targetApp = knownInstalled
+            } else {
+                targetApp = PhoneApp(
+                    packageName: resolvedPkg,
+                    englishName: "Messages",
+                    customName: self.customNames[resolvedPkg] ?? ConfigBridge.builtInChineseNames[resolvedPkg] ?? "信息",
+                    isSystem: true
+                )
+            }
+            self.launchApp(targetApp)
+        }
+    }
+
     private func pollConnectionLightweight() async {
         let connected = await adbService.detectConnectedDevice()
         guard let conn = connected else {
@@ -263,6 +368,7 @@ public final class DexStore {
                 autoUsbTetheringHandledSerial = nil
                 fileTransferStore.syncDevice(nil)
                 syncClipboardState()
+                syncSmsMonitorState()
                 await stopUsbTethering(silent: true)
                 await displayPowerService.disconnect()
             }
@@ -331,6 +437,7 @@ public final class DexStore {
                 isSystemAwake = detected.isSystemAwake
             }
             syncClipboardState()
+            syncSmsMonitorState()
             if lastLoadedSerial != detected.serial {
                 lastCpuSample = nil
                 metrics = nil
@@ -370,6 +477,7 @@ public final class DexStore {
             savedPhoneRotation = nil
             autoUsbTetheringHandledSerial = nil
             syncClipboardState()
+            syncSmsMonitorState()
             await stopUsbTethering(silent: true)
             await displayPowerService.disconnect()
         }
@@ -576,9 +684,18 @@ public final class DexStore {
         let oldUseVpn = settings.usbTetheringUsePhoneVpn
         let oldAutoProxy = settings.autoConfigureSystemProxy
         let oldProxyPort = settings.usbProxyPort
+        let oldSmsEnabled = settings.smsNotificationEnabled
         mutate(&settings)
         configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
         syncClipboardState()
+        if !oldSmsEnabled && settings.smsNotificationEnabled {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                _ = await self.notificationService.requestAuthorizationIfNeeded()
+                self.notificationAuthStatus = self.notificationService.authorizationStatus
+            }
+        }
+        syncSmsMonitorState()
         if isPopoverVisible && (
             oldInterval != settings.refreshIntervalSeconds ||
             oldShowMetrics != settings.homeLayout.hasVisibleMetrics ||
@@ -603,6 +720,7 @@ public final class DexStore {
         settings = AppSettings()
         configBridge.saveSettings(settings, pinnedPackages: pinnedPackages, customNames: customNames)
         syncClipboardState()
+        syncSmsMonitorState()
         if isPopoverVisible {
             restartFastPollIfNeeded()
         }
@@ -1156,6 +1274,7 @@ public final class DexStore {
         fastPollTask?.cancel()
         unlockWatchTask?.cancel()
         clipboardSyncService.stop()
+        await smsMonitorService.stop()
         stopAllApps()
         await restorePhoneRotationIfNeeded(forceForShutdown: true)
         if let serial = device?.serial {
@@ -1166,6 +1285,7 @@ public final class DexStore {
         }
         await fileTransferStore.cancelAllAndCleanupForTermination()
         await stopUsbTethering(silent: true)
+        await smsMonitorService.updateState(serial: nil, enabled: false) { _ in }
         await displayPowerService.disconnect()
     }
 
