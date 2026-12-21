@@ -25,6 +25,7 @@ public final class DexStore {
     public var isForceLandscapeEnabled: Bool = false
     public var isTogglingLandscape: Bool = false
     public var usbTetheringStatus: UsbProxyStatus = .inactive
+    public var sharedPhoneNetworkType: PhoneNetworkType = .unknown
     public var isTogglingUsbTethering: Bool = false
     public var isSystemAwake: Bool = true
     public var isRefreshingMetrics: Bool = false
@@ -789,6 +790,7 @@ public final class DexStore {
         autoUsbTetheringHandledSerial = dev.serial
         isTogglingUsbTethering = true
         usbTetheringStatus = .starting
+        sharedPhoneNetworkType = .unknown
 
         let serial = dev.serial
         let port = max(1024, min(65535, settings.usbProxyPort))
@@ -802,7 +804,17 @@ public final class DexStore {
                     serial: serial,
                     localPort: port,
                     usePhoneVpn: useVpn,
-                    configureSystemProxy: autoProxy
+                    configureSystemProxy: autoProxy,
+                    onNetworkTypeChange: { [weak self] networkType in
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.device?.serial == serial,
+                                  self.usbTetheringStatus.isActive || self.usbTetheringStatus.isStarting else {
+                                return
+                            }
+                            self.sharedPhoneNetworkType = networkType
+                        }
+                    }
                 ) { [weak self] in
                     Task { @MainActor [weak self] in
                         guard let self,
@@ -810,6 +822,7 @@ public final class DexStore {
                             return
                         }
                         self.usbTetheringStatus = .inactive
+                        self.sharedPhoneNetworkType = .unknown
                         self.isTogglingUsbTethering = false
                         self.consecutiveTunnelHealthFailures = 0
                         if !self.isShuttingDown {
@@ -820,6 +833,7 @@ public final class DexStore {
                 guard self.device?.serial == serial, self.device?.transport == .usb else {
                     await self.usbTetheringService.stop()
                     self.usbTetheringStatus = .inactive
+                    self.sharedPhoneNetworkType = .unknown
                     self.isTogglingUsbTethering = false
                     self.consecutiveTunnelHealthFailures = 0
                     return
@@ -835,6 +849,7 @@ public final class DexStore {
                 }
             } catch {
                 self.usbTetheringStatus = .inactive
+                self.sharedPhoneNetworkType = .unknown
                 self.isTogglingUsbTethering = false
                 if !self.isShuttingDown {
                     self.showTransientStatus("共享手机网络失败：\(error.localizedDescription)")
@@ -859,6 +874,7 @@ public final class DexStore {
         let wasActive = usbTetheringStatus != .inactive
         await usbTetheringService.stop()
         usbTetheringStatus = .inactive
+        sharedPhoneNetworkType = .unknown
         if wasActive && !silent && !isShuttingDown {
             showTransientStatus("已关闭有线网络共享并还原系统代理")
         }

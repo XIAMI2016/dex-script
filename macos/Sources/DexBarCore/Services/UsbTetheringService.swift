@@ -1,3 +1,4 @@
+import CryptoKit
 import Darwin
 import Foundation
 
@@ -22,6 +23,7 @@ public actor UsbTetheringService {
         localPort: Int,
         usePhoneVpn: Bool,
         configureSystemProxy: Bool,
+        onNetworkTypeChange: (@Sendable (PhoneNetworkType) -> Void)? = nil,
         onUnexpectedExit: @escaping @Sendable () -> Void
     ) async throws -> UsbProxyStatus {
         await stop()
@@ -63,8 +65,14 @@ public actor UsbTetheringService {
             private let lock = NSLock()
             private var resolved = false
             private var continuation: CheckedContinuation<Result<Void, Error>, Never>?
-            private var outputBuffer = ""
+            private var outputLineBuffer = ""
             private var errorBuffer = ""
+            private var lastReportedNetworkType: PhoneNetworkType?
+            private let onNetworkTypeChange: (@Sendable (PhoneNetworkType) -> Void)?
+
+            init(onNetworkTypeChange: (@Sendable (PhoneNetworkType) -> Void)?) {
+                self.onNetworkTypeChange = onNetworkTypeChange
+            }
 
             func setContinuation(_ c: CheckedContinuation<Result<Void, Error>, Never>) {
                 lock.lock()
@@ -78,16 +86,38 @@ public actor UsbTetheringService {
             }
 
             func appendStdout(_ text: String) {
+                var readyContinuation: CheckedContinuation<Result<Void, Error>, Never>?
+                var networkUpdates: [PhoneNetworkType] = []
+
                 lock.lock()
-                outputBuffer += text
-                let ready = outputBuffer.contains("DEXBAR_PROXY_READY")
-                let c = ready && !resolved ? continuation : nil
-                if ready && !resolved {
+                outputLineBuffer += text
+                while let newlineRange = outputLineBuffer.rangeOfCharacter(from: .newlines) {
+                    let line = String(outputLineBuffer[..<newlineRange.lowerBound])
+                    outputLineBuffer.removeSubrange(..<newlineRange.upperBound)
+                    if line.contains("DEXBAR_PROXY_READY"), !resolved {
+                        resolved = true
+                        readyContinuation = continuation
+                        continuation = nil
+                    } else if let networkType = UsbTetheringService.parseNetworkTypeLine(line) {
+                        if lastReportedNetworkType != networkType {
+                            lastReportedNetworkType = networkType
+                            networkUpdates.append(networkType)
+                        }
+                    }
+                }
+                if !resolved, outputLineBuffer.contains("DEXBAR_PROXY_READY") {
                     resolved = true
+                    readyContinuation = continuation
                     continuation = nil
                 }
                 lock.unlock()
-                c?.resume(returning: .success(()))
+
+                readyContinuation?.resume(returning: .success(()))
+                if let onNetworkTypeChange {
+                    for networkType in networkUpdates {
+                        onNetworkTypeChange(networkType)
+                    }
+                }
             }
 
             func appendStderr(_ text: String) {
@@ -115,7 +145,7 @@ public actor UsbTetheringService {
             }
         }
 
-        let readyBox = ReadyBox()
+        let readyBox = ReadyBox(onNetworkTypeChange: onNetworkTypeChange)
         stdoutPipe.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
             guard !data.isEmpty else {
@@ -292,6 +322,14 @@ public actor UsbTetheringService {
         }.value
     }
 
+    public static func parseNetworkTypeLine(_ line: String) -> PhoneNetworkType? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = "DEXBAR_NET:"
+        guard trimmed.hasPrefix(prefix) else { return nil }
+        let value = String(trimmed.dropFirst(prefix.count))
+        return PhoneNetworkType.parse(proxyValue: value)
+    }
+
     public static func parseForwardListHasMapping(
         _ output: String,
         serial: String,
@@ -319,21 +357,42 @@ public actor UsbTetheringService {
     }
 
     private func pushBinaryIfNeeded(serial: String, localPath: String) async throws {
-        let localSize = (try? FileManager.default.attributesOfItem(atPath: localPath)[.size] as? NSNumber)?.int64Value ?? -1
-        if localSize > 0 {
+        if let localDigest = Self.fileSHA256(atPath: localPath) {
             let checkRes = await ShellRunner.run(
                 executable: tools.adbPath,
-                arguments: ["-s", serial, "shell", "stat -c %s \(remoteBinaryPath) 2>/dev/null || ls -l \(remoteBinaryPath) 2>/dev/null"],
+                arguments: ["-s", serial, "shell", "sha256sum \(remoteBinaryPath) 2>/dev/null || true"],
                 timeout: 4
             )
-            let remoteOut = checkRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            if remoteOut == String(localSize) {
+            let remoteDigest = checkRes.stdout
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: { $0 == " " || $0 == "\t" })
+                .first
+                .map { String($0).lowercased() }
+            if remoteDigest == localDigest {
                 _ = await ShellRunner.run(
                     executable: tools.adbPath,
                     arguments: ["-s", serial, "shell", "chmod 755 \(remoteBinaryPath)"],
                     timeout: 3
                 )
                 return
+            }
+        } else {
+            let localSize = (try? FileManager.default.attributesOfItem(atPath: localPath)[.size] as? NSNumber)?.int64Value ?? -1
+            if localSize > 0 {
+                let checkRes = await ShellRunner.run(
+                    executable: tools.adbPath,
+                    arguments: ["-s", serial, "shell", "stat -c %s \(remoteBinaryPath) 2>/dev/null || ls -l \(remoteBinaryPath) 2>/dev/null"],
+                    timeout: 4
+                )
+                let remoteOut = checkRes.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                if remoteOut == String(localSize) {
+                    _ = await ShellRunner.run(
+                        executable: tools.adbPath,
+                        arguments: ["-s", serial, "shell", "chmod 755 \(remoteBinaryPath)"],
+                        timeout: 3
+                    )
+                    return
+                }
             }
         }
 
@@ -352,6 +411,14 @@ public actor UsbTetheringService {
             arguments: ["-s", serial, "shell", "chmod 755 \(remoteBinaryPath)"],
             timeout: 4
         )
+    }
+
+    private static func fileSHA256(atPath path: String) -> String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else {
+            return nil
+        }
+        let digest = SHA256.hash(data: data)
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 
     /// Performs an end-to-end SOCKS5 greeting handshake (`0x05 0x01 0x00` -> `0x05 0x00`)

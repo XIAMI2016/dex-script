@@ -16,22 +16,83 @@ public enum UsbProxyStatus: Equatable, Sendable {
     }
 }
 
-public enum MenuBarIconState: Equatable, Sendable {
+public enum PhoneNetworkType: String, Equatable, Hashable, Sendable {
+    case unknown
+    case wifi
+    case cellular
+    case ethernet
+
+    public static func parse(proxyValue: String) -> PhoneNetworkType {
+        switch proxyValue.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "wifi":
+            return .wifi
+        case "cellular":
+            return .cellular
+        case "ethernet":
+            return .ethernet
+        default:
+            return .unknown
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .wifi:
+            return "Wi-Fi"
+        case .cellular:
+            return "蜂窝网络"
+        case .ethernet:
+            return "有线网络"
+        case .unknown:
+            return "未知网络"
+        }
+    }
+}
+
+public enum MenuBarIconState: Equatable, Hashable, Sendable {
     case disconnected
     case connected
-    case sharingNetwork
+    case sharingNetwork(PhoneNetworkType)
 
-    public static func resolve(isConnected: Bool, usbTetheringStatus: UsbProxyStatus) -> MenuBarIconState {
+    public static func resolve(
+        isConnected: Bool,
+        usbTetheringStatus: UsbProxyStatus,
+        phoneNetworkType: PhoneNetworkType = .unknown
+    ) -> MenuBarIconState {
         guard isConnected else { return .disconnected }
-        return usbTetheringStatus.isActive ? .sharingNetwork : .connected
+        return usbTetheringStatus.isActive ? .sharingNetwork(phoneNetworkType) : .connected
+    }
+
+    public var isSharingNetwork: Bool {
+        if case .sharingNetwork = self { return true }
+        return false
     }
 
     public var symbolName: String {
         switch self {
         case .disconnected, .connected:
             return "iphone"
-        case .sharingNetwork:
-            return "iphone.radiowaves.left.and.right"
+        case .sharingNetwork(let networkType):
+            switch networkType {
+            case .wifi, .cellular, .ethernet:
+                return "iphone"
+            case .unknown:
+                return "iphone.radiowaves.left.and.right"
+            }
+        }
+    }
+
+    public var networkBadgeSymbolName: String? {
+        guard case .sharingNetwork(let networkType) = self else { return nil }
+        switch networkType {
+        case .wifi:
+            return "wifi"
+        case .cellular:
+            return "cellularbars"
+        case .ethernet:
+            return "cable.connector"
+        case .unknown:
+            return nil
         }
     }
 
@@ -41,8 +102,17 @@ public enum MenuBarIconState: Equatable, Sendable {
             return "DexBar：未连接手机"
         case .connected:
             return "DexBar：已连接手机"
-        case .sharingNetwork:
-            return "DexBar：已连接手机并正在共享网络"
+        case .sharingNetwork(let networkType):
+            switch networkType {
+            case .wifi:
+                return "DexBar：已连接手机并正在共享网络（Wi-Fi）"
+            case .cellular:
+                return "DexBar：已连接手机并正在共享网络（蜂窝网络）"
+            case .ethernet:
+                return "DexBar：已连接手机并正在共享网络（有线网络）"
+            case .unknown:
+                return "DexBar：已连接手机并正在共享网络"
+            }
         }
     }
 }

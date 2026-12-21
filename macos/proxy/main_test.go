@@ -22,6 +22,9 @@ Active default network: 113
 	if info.ActiveDefaultNetID != 113 {
 		t.Fatalf("expected ActiveDefaultNetID=113, got %d", info.ActiveDefaultNetID)
 	}
+	if info.NetworkType != NetworkTypeCellular {
+		t.Fatalf("expected NetworkType=%q, got %q", NetworkTypeCellular, info.NetworkType)
+	}
 	if len(info.VpnDNS) != 1 || info.VpnDNS[0] != "172.19.0.2:53" {
 		t.Fatalf("unexpected VpnDNS: %v", info.VpnDNS)
 	}
@@ -45,6 +48,62 @@ Active default network: 113
 		if s == "172.19.0.2:53" {
 			t.Fatalf("VPN DNS must not appear when bypassVPN=true: %v", dnsBypass)
 		}
+	}
+}
+
+func TestParseConnectivityDumpNetworkTypes(t *testing.T) {
+	cases := []struct {
+		name string
+		dump string
+		want string
+	}{
+		{
+			name: "wifi default",
+			dump: `
+Active default network: 120
+  NetworkAgentInfo{network{120} ni{WIFI CONNECTED} lp{{InterfaceName: wlan0 DnsAddresses: [ /192.168.1.1 ]}} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}
+`,
+			want: NetworkTypeWiFi,
+		},
+		{
+			name: "wifi default with cellular ims",
+			dump: `
+Active default network: 120
+  NetworkAgentInfo{network{102} ni{MOBILE[LTE] CONNECTED extra: ims} lp{{InterfaceName: rmnet_data9 DnsAddresses: [ /2408:8000:aaaa:: ]}} nc{[ Transports: CELLULAR Capabilities: IMS&NOT_VPN ]}}
+  NetworkAgentInfo{network{120} ni{WIFI CONNECTED} lp{{InterfaceName: wlan0 DnsAddresses: [ /192.168.1.1 ]}} nc{[ Transports: WIFI Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}
+`,
+			want: NetworkTypeWiFi,
+		},
+		{
+			name: "vpn underlying wifi without default match",
+			dump: `
+Active default network: 106
+  NetworkAgentInfo{network{106} ni{VPN CONNECTED} lp{{InterfaceName: tun0 DnsAddresses: [ /172.19.0.2 ]}} nc{[ Transports: WIFI|VPN Capabilities: INTERNET&VALIDATED IS_VPN ]}}
+`,
+			want: NetworkTypeWiFi,
+		},
+		{
+			name: "ethernet default without dns",
+			dump: `
+Active default network: 130
+  NetworkAgentInfo{network{130} ni{Ethernet CONNECTED} nc{[ Transports: ETHERNET Capabilities: INTERNET&NOT_VPN&VALIDATED ]}}
+`,
+			want: NetworkTypeEthernet,
+		},
+		{
+			name: "empty dump",
+			dump: "",
+			want: NetworkTypeUnknown,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := parseConnectivityDump(tc.dump).NetworkType
+			if got != tc.want {
+				t.Fatalf("%s: expected %q, got %q", tc.name, tc.want, got)
+			}
+		})
 	}
 }
 

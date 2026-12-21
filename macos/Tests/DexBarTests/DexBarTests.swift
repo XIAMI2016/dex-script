@@ -1056,23 +1056,68 @@ final class DexBarTests: XCTestCase {
         let disconnected = MenuBarIconState.resolve(isConnected: false, usbTetheringStatus: .inactive)
         XCTAssertEqual(disconnected, .disconnected)
         XCTAssertEqual(disconnected.symbolName, "iphone")
+        XCTAssertNil(disconnected.networkBadgeSymbolName)
 
         let connectedIdle = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: .inactive)
         XCTAssertEqual(connectedIdle, .connected)
         XCTAssertEqual(connectedIdle.symbolName, "iphone")
+        XCTAssertNil(connectedIdle.networkBadgeSymbolName)
 
         let connectedStarting = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: .starting)
         XCTAssertEqual(connectedStarting, .connected)
         XCTAssertEqual(connectedStarting.symbolName, "iphone")
+        XCTAssertNil(connectedStarting.networkBadgeSymbolName)
 
-        let sharing = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: activeProxy)
-        XCTAssertEqual(sharing, .sharingNetwork)
-        XCTAssertEqual(sharing.symbolName, "iphone.radiowaves.left.and.right")
+        let sharingUnknown = MenuBarIconState.resolve(isConnected: true, usbTetheringStatus: activeProxy)
+        XCTAssertEqual(sharingUnknown, .sharingNetwork(.unknown))
+        XCTAssertEqual(sharingUnknown.symbolName, "iphone.radiowaves.left.and.right")
+        XCTAssertNil(sharingUnknown.networkBadgeSymbolName)
+
+        let sharingWifi = MenuBarIconState.resolve(
+            isConnected: true,
+            usbTetheringStatus: activeProxy,
+            phoneNetworkType: .wifi
+        )
+        XCTAssertEqual(sharingWifi, .sharingNetwork(.wifi))
+        XCTAssertEqual(sharingWifi.symbolName, "iphone")
+        XCTAssertEqual(sharingWifi.networkBadgeSymbolName, "wifi")
+
+        let sharingCellular = MenuBarIconState.resolve(
+            isConnected: true,
+            usbTetheringStatus: activeProxy,
+            phoneNetworkType: .cellular
+        )
+        XCTAssertEqual(sharingCellular, .sharingNetwork(.cellular))
+        XCTAssertEqual(sharingCellular.symbolName, "iphone")
+        XCTAssertEqual(sharingCellular.networkBadgeSymbolName, "cellularbars")
+
+        let sharingEthernet = MenuBarIconState.resolve(
+            isConnected: true,
+            usbTetheringStatus: activeProxy,
+            phoneNetworkType: .ethernet
+        )
+        XCTAssertEqual(sharingEthernet, .sharingNetwork(.ethernet))
+        XCTAssertEqual(sharingEthernet.symbolName, "iphone")
+        XCTAssertEqual(sharingEthernet.networkBadgeSymbolName, "cable.connector")
 
         // Defensive check: disconnected always resolves to .disconnected even if proxy state lags
-        let disconnectedWithActive = MenuBarIconState.resolve(isConnected: false, usbTetheringStatus: activeProxy)
+        let disconnectedWithActive = MenuBarIconState.resolve(
+            isConnected: false,
+            usbTetheringStatus: activeProxy,
+            phoneNetworkType: .wifi
+        )
         XCTAssertEqual(disconnectedWithActive, .disconnected)
         XCTAssertEqual(disconnectedWithActive.symbolName, "iphone")
+        XCTAssertNil(disconnectedWithActive.networkBadgeSymbolName)
+    }
+
+    func testParseNetworkTypeLine() {
+        XCTAssertEqual(UsbTetheringService.parseNetworkTypeLine("DEXBAR_NET:wifi"), .wifi)
+        XCTAssertEqual(UsbTetheringService.parseNetworkTypeLine("DEXBAR_NET:CELLULAR\r"), .cellular)
+        XCTAssertEqual(UsbTetheringService.parseNetworkTypeLine("  DEXBAR_NET:ethernet  "), .ethernet)
+        XCTAssertEqual(UsbTetheringService.parseNetworkTypeLine("DEXBAR_NET:unknown"), .unknown)
+        XCTAssertEqual(UsbTetheringService.parseNetworkTypeLine("DEXBAR_NET:satellite"), .unknown)
+        XCTAssertNil(UsbTetheringService.parseNetworkTypeLine("DEXBAR_PROXY_READY"))
     }
 
     func testSmsNotificationLogcatAndDefaultPackageParsing() {

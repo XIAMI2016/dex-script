@@ -27,6 +27,15 @@ var (
 	reActiveDefaultNet = regexp.MustCompile(`Active default network:\s*(\d+)`)
 	reNetworkID        = regexp.MustCompile(`NetworkAgentInfo\{network\{(\d+)\}`)
 	reDnsAddresses     = regexp.MustCompile(`DnsAddresses:\s*\[([^\]]*)\]`)
+	reTransports       = regexp.MustCompile(`Transports:\s*([^\s\]]+)`)
+)
+
+// Phone network transport types reported to the macOS host over stdout.
+const (
+	NetworkTypeUnknown  = "unknown"
+	NetworkTypeWiFi     = "wifi"
+	NetworkTypeCellular = "cellular"
+	NetworkTypeEthernet = "ethernet"
 )
 
 var fallbackDNSServers = []string{
@@ -36,11 +45,30 @@ var fallbackDNSServers = []string{
 	"1.1.1.1:53",
 }
 
-// ConnectivityInfo holds parsed network routing and DNS details from `dumpsys connectivity`.
+// ConnectivityInfo holds parsed network routing, transport, and DNS details from `dumpsys connectivity`.
 type ConnectivityInfo struct {
 	ActiveDefaultNetID uint32
+	NetworkType        string
 	VpnDNS             []string
 	DefaultDNS         []string
+}
+
+func parseNetworkType(line string) string {
+	m := reTransports.FindStringSubmatch(line)
+	if len(m) != 2 {
+		return ""
+	}
+	for _, part := range strings.Split(m[1], "|") {
+		switch strings.ToUpper(strings.TrimSpace(part)) {
+		case "WIFI":
+			return NetworkTypeWiFi
+		case "CELLULAR":
+			return NetworkTypeCellular
+		case "ETHERNET":
+			return NetworkTypeEthernet
+		}
+	}
+	return ""
 }
 
 func parseConnectivityDump(dump string) ConnectivityInfo {
@@ -52,6 +80,10 @@ func parseConnectivityDump(dump string) ConnectivityInfo {
 	}
 
 	var fallbackPhysicalDNS []string
+	var defaultNetType string
+	var vpnUnderlyingType string
+	var fallbackPhysicalType string
+
 	for _, line := range strings.Split(dump, "\n") {
 		if !strings.Contains(line, "NetworkAgentInfo{network{") {
 			continue
@@ -65,25 +97,50 @@ func parseConnectivityDump(dump string) ConnectivityInfo {
 			continue
 		}
 		netID := uint32(netID64)
+		isVPN := strings.Contains(line, "IS_VPN") || strings.Contains(line, "Transports: VPN") || strings.Contains(line, "|VPN ")
+		isDefaultNet := info.ActiveDefaultNetID != 0 && netID == info.ActiveDefaultNetID
+		isPhysicalInternet := !isVPN && strings.Contains(line, "Capabilities:") && strings.Contains(line, "INTERNET") && strings.Contains(line, "NOT_VPN")
+
+		if nt := parseNetworkType(line); nt != "" {
+			if isVPN {
+				if vpnUnderlyingType == "" {
+					vpnUnderlyingType = nt
+				}
+			} else if isDefaultNet {
+				defaultNetType = nt
+			} else if isPhysicalInternet && fallbackPhysicalType == "" {
+				fallbackPhysicalType = nt
+			}
+		}
+
 		dnsList := parseDnsAddresses(line)
 		if len(dnsList) == 0 {
 			continue
 		}
 
-		isVPN := strings.Contains(line, "IS_VPN") || strings.Contains(line, "Transports: VPN") || strings.Contains(line, "|VPN ")
 		if isVPN {
 			info.VpnDNS = appendUnique(info.VpnDNS, dnsList...)
 			continue
 		}
-		if info.ActiveDefaultNetID != 0 && netID == info.ActiveDefaultNetID {
+		if isDefaultNet {
 			info.DefaultDNS = appendUnique(info.DefaultDNS, dnsList...)
-		} else if strings.Contains(line, "Capabilities:") && strings.Contains(line, "INTERNET") && strings.Contains(line, "NOT_VPN") {
+		} else if isPhysicalInternet {
 			fallbackPhysicalDNS = appendUnique(fallbackPhysicalDNS, dnsList...)
 		}
 	}
 
 	if len(info.DefaultDNS) == 0 && len(fallbackPhysicalDNS) > 0 {
 		info.DefaultDNS = fallbackPhysicalDNS
+	}
+	switch {
+	case defaultNetType != "":
+		info.NetworkType = defaultNetType
+	case fallbackPhysicalType != "":
+		info.NetworkType = fallbackPhysicalType
+	case vpnUnderlyingType != "":
+		info.NetworkType = vpnUnderlyingType
+	default:
+		info.NetworkType = NetworkTypeUnknown
 	}
 	return info
 }
@@ -127,16 +184,31 @@ func appendUnique(dst []string, items ...string) []string {
 type NetworkState struct {
 	bypassVPN bool
 
-	mu          sync.RWMutex
-	info        ConnectivityInfo
-	lastRefresh time.Time
-	fwmarkSize  atomic.Int32 // 0 = auto, 16 = Android 12+, 12 = legacy
+	mu              sync.RWMutex
+	info            ConnectivityInfo
+	lastRefresh     time.Time
+	lastReportedNet string
+	fwmarkSize      atomic.Int32 // 0 = auto, 16 = Android 12+, 12 = legacy
+	onNetworkChange func(networkType string)
 }
 
-func newNetworkState(bypassVPN bool) *NetworkState {
-	ns := &NetworkState{bypassVPN: bypassVPN}
+func newNetworkState(bypassVPN bool, onNetworkChange func(networkType string)) *NetworkState {
+	ns := &NetworkState{
+		bypassVPN:       bypassVPN,
+		onNetworkChange: onNetworkChange,
+	}
 	ns.refresh(true)
 	return ns
+}
+
+func (ns *NetworkState) networkType() string {
+	ns.mu.RLock()
+	nt := ns.info.NetworkType
+	ns.mu.RUnlock()
+	if nt == "" {
+		return NetworkTypeUnknown
+	}
+	return nt
 }
 
 func (ns *NetworkState) refresh(force bool) {
@@ -161,7 +233,16 @@ func (ns *NetworkState) refresh(force bool) {
 	ns.mu.Lock()
 	ns.info = parsed
 	ns.lastRefresh = time.Now()
+	changed := ns.lastReportedNet != parsed.NetworkType
+	if changed {
+		ns.lastReportedNet = parsed.NetworkType
+	}
+	cb := ns.onNetworkChange
 	ns.mu.Unlock()
+
+	if changed && cb != nil {
+		cb(parsed.NetworkType)
+	}
 }
 
 func (ns *NetworkState) startPeriodicRefresh(ctx context.Context) {
@@ -169,7 +250,7 @@ func (ns *NetworkState) startPeriodicRefresh(ctx context.Context) {
 		return
 	}
 	go func() {
-		ticker := time.NewTicker(15 * time.Second)
+		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -569,7 +650,17 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	netState := newNetworkState(*bypassVPN)
+	var stdoutMu sync.Mutex
+	reportNetworkType := func(nt string) {
+		if nt == "" {
+			nt = NetworkTypeUnknown
+		}
+		stdoutMu.Lock()
+		fmt.Printf("DEXBAR_NET:%s\n", nt)
+		stdoutMu.Unlock()
+	}
+
+	netState := newNetworkState(*bypassVPN, reportNetworkType)
 	netState.startPeriodicRefresh(ctx)
 
 	var (
@@ -592,7 +683,10 @@ func main() {
 		_ = ln.Close()
 	}()
 
+	stdoutMu.Lock()
 	fmt.Println("DEXBAR_PROXY_READY")
+	fmt.Printf("DEXBAR_NET:%s\n", netState.networkType())
+	stdoutMu.Unlock()
 	server := &ProxyServer{netState: netState}
 	if err := server.serve(ln); err != nil {
 		fmt.Fprintf(os.Stderr, "serve error: %v\n", err)
