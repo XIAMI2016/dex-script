@@ -28,6 +28,8 @@ struct PinnedAppsView: View {
                         onLaunchPortrait: { store.launchApp(app, landscape: false) },
                         onLaunchLandscape: { store.launchApp(app, landscape: true) },
                         onLaunchRestart: { store.launchApp(app, forceRestart: true) },
+                        onSendMacScreenshot: { store.captureMacScreenshotAndSend(to: app, mode: .selection) },
+                        onSendMacWindowScreenshot: { store.captureMacScreenshotAndSend(to: app, mode: .window) },
                         onStop: { store.stopApp(app.packageName) },
                         onUnpin: { store.togglePin(app.packageName) }
                     )
@@ -48,6 +50,8 @@ private struct PinnedAppTile: View {
     let onLaunchPortrait: () -> Void
     let onLaunchLandscape: () -> Void
     let onLaunchRestart: () -> Void
+    let onSendMacScreenshot: () -> Void
+    let onSendMacWindowScreenshot: () -> Void
     let onStop: () -> Void
     let onUnpin: () -> Void
 
@@ -92,6 +96,9 @@ private struct PinnedAppTile: View {
             Button("竖屏打开") { onLaunchPortrait() }
             Button("横屏打开") { onLaunchLandscape() }
             Button("强制重启打开") { onLaunchRestart() }
+            Divider()
+            Button("框选截屏发送到此 App") { onSendMacScreenshot() }
+            Button("窗口截屏发送到此 App") { onSendMacWindowScreenshot() }
             if isRunning {
                 Divider()
                 Button("关闭该应用窗口") { onStop() }

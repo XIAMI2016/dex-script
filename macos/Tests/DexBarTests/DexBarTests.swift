@@ -1541,4 +1541,101 @@ final class DexBarTests: XCTestCase {
         XCTAssertTrue(reloaded.showMirrorButton)
         XCTAssertFalse(reloaded.showDexButton)
     }
+
+    func testScreenshotTransferServiceParsersAndArguments() {
+        // 1. content call scan_file URI parsing
+        let scanOut = "Result: Bundle[{uri=content://media/external/images/media/45678}]"
+        XCTAssertEqual(
+            ScreenshotTransferService.parseMediaContentURI(from: scanOut),
+            "content://media/external/images/media/45678"
+        )
+
+        // 2. content query _id fallback parsing
+        let queryOut = "Row: 0 _id=98765"
+        XCTAssertEqual(
+            ScreenshotTransferService.parseMediaContentURI(from: queryOut),
+            "content://media/external/images/media/98765"
+        )
+        XCTAssertNil(ScreenshotTransferService.parseMediaContentURI(from: "No result found."))
+
+        // 3. ACTION_SEND arguments with and without displayID
+        let argsWithDisplay = ScreenshotTransferService.buildSendImageIntentArguments(
+            serial: "R5CX1234",
+            contentURI: "content://media/external/images/media/45678",
+            packageName: "com.tencent.mm",
+            displayID: 12
+        )
+        XCTAssertEqual(argsWithDisplay.prefix(3), ["-s", "R5CX1234", "shell"])
+        let shellCmd = argsWithDisplay[3]
+        XCTAssertTrue(shellCmd.contains("-a android.intent.action.SEND"))
+        XCTAssertTrue(shellCmd.contains("-t image/png"))
+        XCTAssertTrue(shellCmd.contains("--grant-read-uri-permission"))
+        XCTAssertTrue(shellCmd.contains("-p 'com.tencent.mm'"))
+        XCTAssertTrue(shellCmd.contains("--display 12"))
+
+        let argsNoDisplay = ScreenshotTransferService.buildSendImageIntentArguments(
+            serial: "R5CX1234",
+            contentURI: "content://media/external/images/media/45678",
+            packageName: "com.tencent.mm",
+            displayID: nil
+        )
+        XCTAssertFalse(argsNoDisplay[3].contains("--display"))
+
+        // 4. Capture mode arguments (selection / window / fullScreen)
+        XCTAssertEqual(
+            ScreenshotTransferService.buildCaptureArguments(mode: .selection, outputPath: "/tmp/a.png"),
+            ["-i", "-x", "/tmp/a.png"]
+        )
+        XCTAssertEqual(
+            ScreenshotTransferService.buildCaptureArguments(mode: .window, outputPath: "/tmp/a.png"),
+            ["-i", "-w", "-x", "/tmp/a.png"]
+        )
+        XCTAssertEqual(
+            ScreenshotTransferService.buildCaptureArguments(mode: .fullScreen, outputPath: "/tmp/a.png"),
+            ["-x", "/tmp/a.png"]
+        )
+
+        // 5. Intent failure detection
+        XCTAssertTrue(ScreenshotTransferService.outputIndicatesIntentFailure("Error: Activity not started, unable to resolve Intent"))
+        XCTAssertFalse(ScreenshotTransferService.outputIndicatesIntentFailure("Starting: Intent { act=android.intent.action.SEND }"))
+    }
+
+    func testPrimaryWindowBoundsSelection() {
+        let smallRect = CGRect(x: 10, y: 10, width: 20, height: 20).dictionaryRepresentation
+        let mainRect = CGRect(x: 100, y: 80, width: 420, height: 860).dictionaryRepresentation
+        let otherRect = CGRect(x: 0, y: 0, width: 1200, height: 900).dictionaryRepresentation
+
+        let windows: [[String: Any]] = [
+            [kCGWindowOwnerPID as String: Int32(500), kCGWindowLayer as String: 0, kCGWindowBounds as String: smallRect],
+            [kCGWindowOwnerPID as String: Int32(500), kCGWindowLayer as String: 25, kCGWindowBounds as String: otherRect],
+            [kCGWindowOwnerPID as String: Int32(500), kCGWindowLayer as String: 0, kCGWindowBounds as String: mainRect],
+            [kCGWindowOwnerPID as String: Int32(600), kCGWindowLayer as String: 0, kCGWindowBounds as String: otherRect]
+        ]
+        XCTAssertEqual(
+            ScrcpyLauncher.primaryWindowBounds(forPID: 500, inWindowList: windows),
+            CGRect(x: 100, y: 80, width: 420, height: 860)
+        )
+        XCTAssertNil(ScrcpyLauncher.primaryWindowBounds(forPID: 999, inWindowList: windows))
+    }
+
+    func testScreenshotSettingsDefaultsLegacyDecodeAndPersistence() throws {
+        XCTAssertEqual(ScreenshotTransferService.remoteScreenshotDir, "/storage/emulated/0/Download/dexbar/screenshots")
+
+        let defaults = AppSettings()
+        XCTAssertTrue(defaults.homeLayout.showScreenshotButton)
+
+        // Legacy JSON missing showScreenshotButton should default to true
+        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: Data("{\"muteAudio\":true}".utf8))
+        XCTAssertTrue(legacyDecoded.homeLayout.showScreenshotButton)
+
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dexbar-shot-settings-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let bridge = ConfigBridge(configDir: tmp)
+        var settings = AppSettings()
+        settings.homeLayout.showScreenshotButton = false
+        bridge.saveSettings(settings, pinnedPackages: [], customNames: [:])
+
+        let reloaded = bridge.loadSettings()
+        XCTAssertFalse(reloaded.homeLayout.showScreenshotButton)
+    }
 }

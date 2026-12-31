@@ -52,6 +52,8 @@ struct AppListView: View {
                                 onLaunch: { store.launchApp(app) },
                                 onLaunchPortrait: { store.launchApp(app, landscape: false) },
                                 onLaunchLandscape: { store.launchApp(app, landscape: true) },
+                                onSendMacScreenshot: { store.captureMacScreenshotAndSend(to: app, mode: .selection) },
+                                onSendMacWindowScreenshot: { store.captureMacScreenshotAndSend(to: app, mode: .window) },
                                 onTogglePin: { store.togglePin(app.packageName) },
                                 onStop: { store.stopApp(app.packageName) }
                             )
@@ -78,6 +80,8 @@ private struct AppListRow: View {
     let onLaunch: () -> Void
     let onLaunchPortrait: () -> Void
     let onLaunchLandscape: () -> Void
+    let onSendMacScreenshot: () -> Void
+    let onSendMacWindowScreenshot: () -> Void
     let onTogglePin: () -> Void
     let onStop: () -> Void
 
@@ -146,6 +150,9 @@ private struct AppListRow: View {
         .contextMenu {
             Button("竖屏打开") { onLaunchPortrait() }
             Button("横屏打开") { onLaunchLandscape() }
+            Divider()
+            Button("框选截屏发送到此 App") { onSendMacScreenshot() }
+            Button("窗口截屏发送到此 App") { onSendMacWindowScreenshot() }
             if isRunning {
                 Divider()
                 Button("关闭该应用窗口") { onStop() }

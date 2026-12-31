@@ -230,6 +230,33 @@ public final class ScrcpyLauncher {
         return false
     }
 
+    /// Returns the CoreGraphics bounds (top-left origin) of the largest normal-layer window owned by `pid`.
+    public static func primaryWindowBounds(forPID pid: Int32, inWindowList windowList: [[String: Any]]) -> CGRect? {
+        var bestRect: CGRect?
+        var bestArea: CGFloat = 0
+        for info in windowList {
+            guard let ownerPID = info[kCGWindowOwnerPID as String] as? Int32,
+                  ownerPID == pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? Int) ?? 0
+            guard layer == 0 else { continue }
+            guard let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: boundsDict),
+                  rect.width >= 80, rect.height >= 80 else {
+                continue
+            }
+            let area = rect.width * rect.height
+            if area > bestArea {
+                bestArea = area
+                bestRect = rect
+            }
+        }
+        return bestRect
+    }
+
+    public static func primaryWindowBounds(forPID pid: Int32) -> CGRect? {
+        primaryWindowBounds(forPID: pid, inWindowList: currentOnScreenWindowList())
+    }
+
     private static func currentOnScreenWindowList() -> [[String: Any]] {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
     }
@@ -611,6 +638,25 @@ public final class ScrcpyLauncher {
             }
         }
         return result
+    }
+
+    /// Returns the active single-app session matching `app` (by PID or wrapper bundle ID), if any.
+    public func activeSession(for app: NSRunningApplication) -> RunningAppSession? {
+        let pid = app.processIdentifier
+        let sessions = activeAppSessions()
+        if let byPID = sessions.first(where: { $0.pid == pid }) {
+            return byPID
+        }
+        if let bundleID = app.bundleIdentifier, bundleID.hasPrefix("com.dexbar.app.") {
+            let suffix = String(bundleID.dropFirst("com.dexbar.app.".count))
+            if let byBundle = sessions.first(where: {
+                $0.app.packageName == suffix
+                    || $0.app.packageName.replacingOccurrences(of: "_", with: "-") == suffix
+            }) {
+                return byBundle
+            }
+        }
+        return nil
     }
 
     /// Returns `true` if `app` belongs to one of DexBar's mirrored phone windows

@@ -124,6 +124,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
     public var showSleepToggle: Bool
     public var showScreenPowerButton: Bool
     public var showLandscapeToggle: Bool
+    public var showScreenshotButton: Bool
     public var showPinnedApps: Bool
 
     public init(
@@ -139,6 +140,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showSleepToggle: Bool = true,
         showScreenPowerButton: Bool = true,
         showLandscapeToggle: Bool = true,
+        showScreenshotButton: Bool = true,
         showPinnedApps: Bool = true
     ) {
         self.showPerformanceStrip = showPerformanceStrip
@@ -153,6 +155,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         self.showSleepToggle = showSleepToggle
         self.showScreenPowerButton = showScreenPowerButton
         self.showLandscapeToggle = showLandscapeToggle
+        self.showScreenshotButton = showScreenshotButton
         self.showPinnedApps = showPinnedApps
     }
 
@@ -174,6 +177,7 @@ public struct HomeLayoutSettings: Codable, Equatable, Sendable {
         showSleepToggle = try c.decodeIfPresent(Bool.self, forKey: .showSleepToggle) ?? true
         showScreenPowerButton = try c.decodeIfPresent(Bool.self, forKey: .showScreenPowerButton) ?? true
         showLandscapeToggle = try c.decodeIfPresent(Bool.self, forKey: .showLandscapeToggle) ?? true
+        showScreenshotButton = try c.decodeIfPresent(Bool.self, forKey: .showScreenshotButton) ?? true
         showPinnedApps = try c.decodeIfPresent(Bool.self, forKey: .showPinnedApps) ?? true
     }
 }

@@ -88,7 +88,8 @@ struct SettingsView: View {
     private var hasBottomControlsMatches: Bool {
         matches("底部快捷控制", "左下角", "息屏", "休眠") ||
         matches("底部快捷控制", "左下角", "关屏", "亮屏") ||
-        matches("底部快捷控制", "左下角", "横屏", "旋转", "强制横屏")
+        matches("底部快捷控制", "左下角", "横屏", "旋转", "强制横屏") ||
+        matches("底部快捷控制", "左下角", "截屏", "截图", "screenshot")
     }
 
     private var hasMetricsAppsMatches: Bool {
@@ -378,6 +379,18 @@ struct SettingsView: View {
                             isOn: Binding(
                                 get: { store.settings.homeLayout.showLandscapeToggle },
                                 set: { v in store.updateSettings { $0.homeLayout.showLandscapeToggle = v } }
+                            )
+                        )
+                        SettingsRowDivider()
+                    }
+
+                    if matches("底部快捷控制", "左下角", "截屏", "截图", "screenshot") {
+                        SettingsToggleRow(
+                            icon: "camera.viewfinder",
+                            title: "显示「截屏」按钮",
+                            isOn: Binding(
+                                get: { store.settings.homeLayout.showScreenshotButton },
+                                set: { v in store.updateSettings { $0.homeLayout.showScreenshotButton = v } }
                             )
                         )
                     }

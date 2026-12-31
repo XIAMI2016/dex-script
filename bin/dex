@@ -38,6 +38,8 @@ Commands:
   dex mirror         plain phone-screen mirror (no virtual display)
   dex app <target>   open one app in its own virtual screen (alias, name, or package)
   dex apps [query]   list saved aliases and installed phone apps (add/rm to manage aliases)
+  dex shot [target] [--window|-w] [--full] [--display-id N]
+                     capture Mac screenshot to phone Download/dexbar/screenshots (and optionally share to target app)
   dex pair           wireless pairing without a cable (once per PC; dex remembers the phone)
   dex connect [ip:port]  connect over Wi-Fi (no arg: auto-discover / remembered phone)
   dex wifi           switch a USB-connected phone to Wi-Fi
@@ -809,6 +811,118 @@ app_resolve_target() { # app_resolve_target INPUT RESTART(0|1) -> prints --start
   printf '%s' "$resolved"
 }
 
+cmd_shot() { # cmd_shot [to-phone] [alias|pkg] [--window|-w] [--full] [--display-id N]
+  local first="${1:-}"
+  if [ "$first" = "to-phone" ] || [ "$first" = "phone" ] || [ "$first" = "send" ]; then
+    shift || true
+    first="${1:-}"
+  fi
+
+  local target="$first"
+  local pkg="" alias_val=""
+  if [ -n "$target" ]; then
+    case "$target" in
+      RES|DPI|KEEP|AUDIO) alias_val="" ;;
+      *) alias_val="$(cfg_get "DEX_APP_$target")" ;;
+    esac
+    if [ -n "$alias_val" ]; then
+      pkg="$alias_val"
+    elif printf '%s' "$target" | grep -q '\.'; then
+      pkg="$target"
+    else
+      err "Unknown app alias '$target'. Pass a package name (e.g. com.tencent.mm) or save an alias via: dex apps add $target <package>"
+      return 1
+    fi
+  fi
+
+  need_tools
+  select_device "$MODE" || return 2
+
+  local ts tmp_file remote_dir remote_path
+  ts="$(date +%Y%m%d_%H%M%S)"
+  tmp_file="${TMPDIR:-/tmp}/dex_shot_${ts}_$$.png"
+  trap 'rm -f "$tmp_file"' RETURN
+
+  if [ "$OS" = "Darwin" ]; then
+    if [ "${OPT_SHOT_FULL:-0}" = 1 ] || [ "${OPT_FULLSCREEN:-0}" = 1 ]; then
+      /usr/sbin/screencapture -x "$tmp_file" || true
+    elif [ "${OPT_SHOT_WINDOW:-0}" = 1 ]; then
+      say "${C_DIM}Click a Mac window to capture (Esc = cancel)...${C_OFF}"
+      /usr/sbin/screencapture -i -w -x "$tmp_file" || true
+    else
+      say "${C_DIM}Select area on Mac (Space = window, Esc = cancel)...${C_OFF}"
+      /usr/sbin/screencapture -i -x "$tmp_file" || true
+    fi
+  elif command -v grim >/dev/null 2>&1; then
+    grim "$tmp_file" || true
+  elif command -v gnome-screenshot >/dev/null 2>&1; then
+    gnome-screenshot -f "$tmp_file" || true
+  else
+    err "No supported screenshot tool found on $OS."
+    return 1
+  fi
+
+  if [ ! -s "$tmp_file" ]; then
+    say "${C_DIM}Screenshot cancelled.${C_OFF}"
+    return 0
+  fi
+
+  remote_dir="/storage/emulated/0/Download/dexbar/screenshots"
+  remote_path="$remote_dir/mac_${ts}.png"
+  "$ADB" -s "$SERIAL" shell "mkdir -p '$remote_dir'" >/dev/null 2>&1 || true
+  if ! "$ADB" -s "$SERIAL" push "$tmp_file" "$remote_path" >/dev/null 2>&1; then
+    err "Failed to push screenshot to phone."
+    return 1
+  fi
+
+  local scan_out uri="" attempt
+  scan_out="$("$ADB" -s "$SERIAL" shell "content call --uri content://media --method scan_file --arg '$remote_path'" 2>/dev/null || true)"
+  uri="$(printf '%s\n' "$scan_out" | sed -n 's/.*\(content:\/\/media\/[A-Za-z0-9_.\/-]*\).*/\1/p' | head -n 1)"
+
+  if [ -z "$uri" ]; then
+    "$ADB" -s "$SERIAL" shell "am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file://$remote_path'" >/dev/null 2>&1 || true
+    for attempt in 1 2 3 4 5 6; do
+      local qout id
+      qout="$("$ADB" -s "$SERIAL" shell "content query --uri content://media/external/images/media --projection _id --where \"_data='$remote_path'\"" 2>/dev/null || true)"
+      id="$(printf '%s\n' "$qout" | sed -n 's/.*_id=\([0-9][0-9]*\).*/\1/p' | head -n 1)"
+      if [ -n "$id" ]; then
+        uri="content://media/external/images/media/$id"
+        break
+      fi
+      sleep 0.25
+    done
+  fi
+
+  if [ -z "$pkg" ]; then
+    ok "Saved Mac screenshot to phone: $remote_path"
+    return 0
+  fi
+
+  if [ -z "$uri" ]; then
+    err "Failed to index screenshot in Android MediaStore."
+    return 1
+  fi
+
+  local am_cmd="am start --user 0 -a android.intent.action.SEND -t image/png --eu android.intent.extra.STREAM '$uri' --grant-read-uri-permission -p '$pkg'"
+  local am_out="" rc=0
+  if [ -n "${OPT_SHOT_DISPLAY:-}" ]; then
+    am_out="$("$ADB" -s "$SERIAL" shell "$am_cmd --display $OPT_SHOT_DISPLAY" 2>&1)" || rc=$?
+    if [ "$rc" -ne 0 ] || printf '%s' "$am_out" | grep -qiE 'error:|exception|unable to resolve'; then
+      rc=0
+      am_out="$("$ADB" -s "$SERIAL" shell "$am_cmd" 2>&1)" || rc=$?
+    fi
+  else
+    am_out="$("$ADB" -s "$SERIAL" shell "$am_cmd" 2>&1)" || rc=$?
+  fi
+
+  if [ "$rc" -ne 0 ] || printf '%s' "$am_out" | grep -qiE 'error:|exception|unable to resolve'; then
+    err "Failed to send screenshot to $pkg: $am_out"
+    return 1
+  fi
+  ok "Sent Mac screenshot to $pkg (saved at $remote_path)"
+  return 0
+}
+
 cmd_apps() { # cmd_apps [add ALIAS PKG | rm ALIAS | QUERY]
   local sub="${1:-}"
   if [ "$sub" = "add" ] && [ $# -ge 3 ]; then
@@ -1447,7 +1561,7 @@ tui_menu() {
 }
 
 # --- main -------------------------------------------------------------------------------
-MODE=auto; OPT_RES=""; OPT_DPI=""; OPT_SCREEN=""; OPT_FULLSCREEN=""; OPT_FREEFORM=""; OPT_MOUSE=""; OPT_DISPLAY=""; OPT_SERVER=""; OPT_IME=""; OPT_CJK=""; OPT_LANDSCAPE=0; OPT_FLEX=0; OPT_RESTART=0; OPT_KEEP_APP=""; OPT_NO_AUDIO=""; OPT_BG=0; OPT_DEBUG=0; OPT_RAW=()
+MODE=auto; OPT_RES=""; OPT_DPI=""; OPT_SCREEN=""; OPT_FULLSCREEN=""; OPT_FREEFORM=""; OPT_MOUSE=""; OPT_DISPLAY=""; OPT_SERVER=""; OPT_IME=""; OPT_CJK=""; OPT_LANDSCAPE=0; OPT_FLEX=0; OPT_RESTART=0; OPT_KEEP_APP=""; OPT_NO_AUDIO=""; OPT_BG=0; OPT_DEBUG=0; OPT_SHOT_FULL=0; OPT_SHOT_WINDOW=0; OPT_SHOT_DISPLAY=""; OPT_RAW=()
 CMD=""
 if [ $# -gt 0 ]; then
   case "$1" in -*) ;; *) CMD="$1"; shift ;; esac
@@ -1483,6 +1597,10 @@ while [ $# -gt 0 ]; do
     --no-audio) OPT_NO_AUDIO=1; shift ;;
     --bg) OPT_BG=1; shift ;;
     --debug) OPT_DEBUG=1; shift ;;
+    --full) OPT_SHOT_FULL=1; shift ;;
+    --window|-w) OPT_SHOT_WINDOW=1; shift ;;
+    --display-id) [ $# -ge 2 ] || die "--display-id needs a display number"; OPT_SHOT_DISPLAY="$2"; shift 2 ;;
+    --display-id=*) OPT_SHOT_DISPLAY="${1#*=}"; shift ;;
     --menu|--tui) CMD=menu; shift ;;
     -h|--help) CMD=help; shift ;;
     --) shift; OPT_RAW=("$@"); break ;;
@@ -1510,6 +1628,7 @@ case "$CMD" in
   code|school|movie|mirror) start "$CMD" ;;
   app) cmd_app "${POS[0]:-}" ;;
   apps) if [ "${#POS[@]}" -gt 0 ]; then cmd_apps "${POS[@]}"; else cmd_apps; fi ;;
+  shot|screenshot) if [ "${#POS[@]}" -gt 0 ]; then cmd_shot "${POS[@]}"; else cmd_shot; fi ;;
   debug) OPT_DEBUG=1; start code ;;
   pair) cmd_pair ;;
   connect) cmd_connect "${POS[0]:-}" ;;

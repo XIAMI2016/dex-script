@@ -71,6 +71,37 @@ struct FooterView: View {
                 .help("强制横屏模式（忽略应用竖屏锁定并同步已开应用）；关闭则为自动跟随旋转模式")
             }
 
+            if layout.showScreenshotButton {
+                Menu {
+                    Button("框选截屏 → 手机") {
+                        store.captureMacScreenshotToPhone(mode: .selection)
+                    }
+                    Button("窗口截屏 → 手机") {
+                        store.captureMacScreenshotToPhone(mode: .window)
+                    }
+                    Button("全屏截屏 → 手机") {
+                        store.captureMacScreenshotToPhone(mode: .fullScreen)
+                    }
+                } label: {
+                    Group {
+                        if store.isCapturingScreenshot {
+                            ProgressView()
+                                .controlSize(.mini)
+                        } else {
+                            Image(systemName: "camera.viewfinder")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .frame(width: 22, height: 22)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .disabled(store.device == nil || store.isCapturingScreenshot)
+                .help("截屏发送到手机 Download/dexbar/screenshots（支持框选 / 窗口 / 全屏）")
+            }
+
             Spacer(minLength: 4)
 
             if store.runningCount > 0 {

@@ -29,6 +29,7 @@ public final class DexStore {
     public var isTogglingUsbTethering: Bool = false
     public var isSystemAwake: Bool = true
     public var isRefreshingMetrics: Bool = false
+    public var isCapturingScreenshot: Bool = false
     public var cacheStats: CacheStats = CacheStats(itemCount: 0, totalBytes: 0)
     public var notificationAuthStatus: MacNotificationAuthStatus = .unknown
 
@@ -47,8 +48,10 @@ public final class DexStore {
     private let smsMonitorService: SmsMonitorService
     private let notificationService: MacNotificationService
     private let usbTetheringService: UsbTetheringService
+    private let screenshotService: ScreenshotTransferService
     private let launcher: ScrcpyLauncher
     private let iconExtractor: ApkIconExtractor
+    private var packageVirtualDisplayIDs: [String: Int] = [:]
     private var pollTask: Task<Void, Never>?
     private var fastPollTask: Task<Void, Never>?
     private var unlockWatchTask: Task<Void, Never>?
@@ -87,6 +90,7 @@ public final class DexStore {
         self.smsMonitorService = SmsMonitorService(tools: tools)
         self.notificationService = MacNotificationService()
         self.usbTetheringService = UsbTetheringService(tools: tools)
+        self.screenshotService = ScreenshotTransferService(tools: tools)
         self.launcher = ScrcpyLauncher(tools: tools)
         self.iconExtractor = ApkIconExtractor(tools: tools)
         self.fileTransferStore = FileTransferStore(tools: tools, configBridge: configBridge)
@@ -203,6 +207,103 @@ public final class DexStore {
         } else if isPhoneWindowFocused {
             isPhoneWindowFocused = false
             restoreSavedInputSourceIfNeeded()
+        }
+    }
+
+    // MARK: - Cross-Device Screenshots
+
+    public func captureMacScreenshotToPhone(mode: MacScreenshotMode = .selection) {
+        guard let dev = device else {
+            showTransientStatus("未检测到已连接的手机")
+            ScreenshotToastHUD.show(title: "未检测到已连接的手机", isError: true)
+            return
+        }
+        guard !isCapturingScreenshot else { return }
+
+        let serial = dev.serial
+        isCapturingScreenshot = true
+        // Hide the MenuBarExtra popover briefly so it does not obstruct screen/window selection.
+        NSApp.keyWindow?.orderOut(nil)
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isCapturingScreenshot = false }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            do {
+                let result = try await self.screenshotService.captureMacToPhoneFolder(
+                    serial: serial,
+                    mode: mode
+                )
+                let fileName = URL(fileURLWithPath: result.remotePath).lastPathComponent
+                NSSound(named: "Glass")?.play()
+                ScreenshotToastHUD.show(
+                    title: "截图已发送到手机",
+                    subtitle: "Download/dexbar/screenshots/\(fileName)"
+                )
+                self.showTransientStatus("已保存截图到手机 Download/dexbar/screenshots")
+                _ = await self.notificationService.deliverStatusNotification(
+                    title: "截图已发送到手机",
+                    body: "已保存到 Download/dexbar/screenshots/\(fileName)"
+                )
+            } catch ScreenshotTransferError.cancelled {
+                // User pressed Esc to cancel selection; no error toast needed.
+            } catch {
+                NSSound(named: "Basso")?.play()
+                ScreenshotToastHUD.show(
+                    title: "截屏发送失败",
+                    subtitle: error.localizedDescription,
+                    isError: true
+                )
+                self.showTransientStatus(error.localizedDescription)
+            }
+        }
+    }
+
+    public func captureMacScreenshotAndSend(to app: PhoneApp, mode: MacScreenshotMode = .selection) {
+        guard let dev = device else {
+            showTransientStatus("未检测到已连接的手机")
+            ScreenshotToastHUD.show(title: "未检测到已连接的手机", isError: true)
+            return
+        }
+        guard !isCapturingScreenshot else { return }
+
+        let serial = dev.serial
+        let displayID = packageVirtualDisplayIDs[app.packageName]
+        isCapturingScreenshot = true
+        NSApp.keyWindow?.orderOut(nil)
+
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isCapturingScreenshot = false }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            do {
+                _ = try await self.screenshotService.captureMacAndSendToPhoneApp(
+                    serial: serial,
+                    packageName: app.packageName,
+                    displayID: displayID,
+                    mode: mode
+                )
+                NSSound(named: "Glass")?.play()
+                ScreenshotToastHUD.show(
+                    title: "已发送截图到「\(app.displayName)」",
+                    subtitle: "同时保存在 Download/dexbar/screenshots"
+                )
+                self.showTransientStatus("已发送截图到「\(app.displayName)」")
+                _ = await self.notificationService.deliverStatusNotification(
+                    title: "已发送截图到「\(app.displayName)」",
+                    body: "同时保存在手机 Download/dexbar/screenshots"
+                )
+            } catch ScreenshotTransferError.cancelled {
+                // User pressed Esc to cancel selection; no error toast needed.
+            } catch {
+                NSSound(named: "Basso")?.play()
+                ScreenshotToastHUD.show(
+                    title: "截屏发送失败",
+                    subtitle: error.localizedDescription,
+                    isError: true
+                )
+                self.showTransientStatus(error.localizedDescription)
+            }
         }
     }
 
@@ -1057,7 +1158,11 @@ public final class DexStore {
                 let currentIDs = await self.adbService.fetchScrcpyVirtualDisplayIDs(serial: serial)
                 let newIDs = currentIDs.subtracting(existingDisplayIDs)
                 if !newIDs.isEmpty {
-                    for displayID in newIDs.sorted() {
+                    let sortedNewIDs = newIDs.sorted()
+                    if let firstID = sortedNewIDs.first {
+                        self.packageVirtualDisplayIDs[packageName] = firstID
+                    }
+                    for displayID in sortedNewIDs {
                         if forceLandscape {
                             await self.adbService.lockVirtualDisplayLandscape(serial: serial, displayID: displayID)
                         } else {
@@ -1254,6 +1359,7 @@ public final class DexStore {
         unlockWatchTask = nil
         launcher.stopAll()
         runningPackages.removeAll()
+        packageVirtualDisplayIDs.removeAll()
         runningCount = 0
         if let serial = device?.serial, !isShuttingDown {
             Task { [weak self] in
@@ -1347,6 +1453,7 @@ public final class DexStore {
         let previousCount = runningCount
         if !launcher.isRunning(exitedPackage) {
             runningPackages.remove(exitedPackage)
+            packageVirtualDisplayIDs.removeValue(forKey: exitedPackage)
         }
         runningCount = launcher.runningCount()
 

@@ -103,6 +103,25 @@ public final class MacNotificationService: NSObject, UNUserNotificationCenterDel
     }
 
     @discardableResult
+    public func deliverStatusNotification(title: String, body: String) async -> Bool {
+        guard await requestAuthorizationIfNeeded() else { return false }
+
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+
+        let identifier = "dexbar.status.\(UUID().uuidString)"
+        let request = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    @discardableResult
     public func deliverSmsNotification(_ message: SmsMessage) async -> Bool {
         guard await requestAuthorizationIfNeeded() else { return false }
 
